@@ -464,7 +464,10 @@
   // 章节标题 = 章节内第一条内容为「第X章 …」的台词（探测中为 dialogueType=ASIDE, sortOrder=1）。
 
   function getScriptId() {
-    const m = location.pathname.match(/\/workshop\/scripts\/([0-9a-f]+)/);
+    let m = location.pathname.match(/\/workshop\/scripts\/([0-9a-f]+)/);
+    if (m) return m[1];
+    // 章节列表/详情页把 scriptId 放在查询参数 id=（如 /workshop/script-detail?id=<32位hex>）
+    m = location.search.match(/[?&]id=([0-9a-f]{32})/);
     return m ? m[1] : null;
   }
 
