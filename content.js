@@ -505,89 +505,112 @@
     return plan.text;
   }
 
+  let batchBusy = false;
+
   async function batchConvertTitles() {
-    const scriptId = getScriptId();
-    if (!scriptId) {
-      showToast('批量标题仅在 workshop 站可用', 'warning');
-      return;
-    }
-
-    const rowTitles = collectCheckedRowTitles();
-    if (!rowTitles.length) {
-      showToast('请先在章节列表中勾选要修改的章节', 'warning');
-      return;
-    }
-
-    showToast(`正在处理 ${rowTitles.length} 个章节…`);
-
-    let chapters;
+    if (batchBusy) return;
+    batchBusy = true;
     try {
-      chapters = await fetchAllChapters(scriptId);
-    } catch (err) {
-      showToast('章节列表获取失败: ' + err.message);
-      return;
-    }
-
-    const byTitle = new Map();
-    chapters.forEach((c) => {
-      if (c && c.chapterTitle) byTitle.set(String(c.chapterTitle).trim(), c);
-    });
-
-    const targets = [];
-    let unmatched = 0;
-    for (const t of rowTitles) {
-      const c = byTitle.get(t);
-      if (c) targets.push(c); else unmatched++;
-    }
-    if (!targets.length) {
-      showToast('勾选行与章节列表不匹配，请刷新页面后重试');
-      return;
-    }
-
-    let ok = 0, skip = 0, fail = 0;
-    for (const c of targets) {
-      try {
-        const ed = await apiJson(`/workshop/scripts/${scriptId}/chapters/${c.id}/editor`);
-        if (!ed || !ed.success || !ed.data) { fail++; continue; }
-        const edData = ed.data;
-        const dialogues = (edData.dialogues || []).slice()
-          .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
-
-        // 找到内容为「第X章 …」开头的标题台词
-        let head = null, next = null;
-        for (const d of dialogues) {
-          if (!d || typeof d.content !== 'string') continue;
-          const converted = convertTitleText(d.content);
-          if (converted) { head = d; next = converted; break; }
-        }
-        if (!head || next === head.content) { skip++; continue; }
-
-        const body = {
-          requestId: 'save-' + Math.random().toString(36).slice(2, 12),
-          chapters: [{
-            chapterId: c.id,
-            editRevision: edData.editRevision,
-            upserts: [Object.assign({}, head, { content: next })],
-            deletedDialogueIds: [],
-            orderedDialogueIds: dialogues.map((x) => x.id)
-          }]
-        };
-        const sv = await apiJson(`/workshop/scripts/${scriptId}/editor/saves`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
-        });
-        if (sv && sv.success) ok++; else fail++;
-      } catch (err) {
-        fail++;
+      const scriptId = getScriptId();
+      console.log('[语气胶囊] 批量标题: scriptId=', scriptId);
+      if (!scriptId) {
+        showToast('批量标题仅在 workshop 站可用', 'warning');
+        return;
       }
-    }
 
-    const parts = [`成功 ${ok}`];
-    if (skip) parts.push(`跳过 ${skip}`);
-    if (fail) parts.push(`失败 ${fail}`);
-    if (unmatched) parts.push(`未匹配 ${unmatched}`);
-    showToast(parts.join(' / ') + (ok ? '，刷新页面可见' : ''));
+      const rowTitles = collectCheckedRowTitles();
+      console.log('[语气胶囊] 批量标题: 勾选行数=', rowTitles.length, rowTitles.slice(0, 3));
+      if (!rowTitles.length) {
+        showToast('请先在章节列表中勾选要修改的章节', 'warning');
+        return;
+      }
+
+      showToast(`正在处理 ${rowTitles.length} 个章节…`);
+
+      let chapters;
+      try {
+        chapters = await fetchAllChapters(scriptId);
+      } catch (err) {
+        console.error('[语气胶囊] 章节列表获取失败:', err);
+        showToast('章节列表获取失败: ' + err.message);
+        return;
+      }
+      console.log('[语气胶囊] 批量标题: 章节列表条数=', chapters.length);
+
+      const byTitle = new Map();
+      chapters.forEach((c) => {
+        if (c && c.chapterTitle) byTitle.set(String(c.chapterTitle).trim(), c);
+      });
+
+      const targets = [];
+      let unmatched = 0;
+      for (const t of rowTitles) {
+        const c = byTitle.get(t);
+        if (c) targets.push(c); else unmatched++;
+      }
+      console.log('[语气胶囊] 批量标题: 匹配到=', targets.length, '未匹配=', unmatched);
+      if (!targets.length) {
+        showToast('勾选行与章节列表不匹配，请刷新页面后重试');
+        return;
+      }
+
+      let ok = 0, skip = 0, fail = 0;
+      for (const c of targets) {
+        try {
+          const ed = await apiJson(`/workshop/scripts/${scriptId}/chapters/${c.id}/editor`);
+          if (!ed || !ed.success || !ed.data) {
+            console.error('[语气胶囊] editor 获取失败:', c.chapterTitle, ed && (ed.errCode !== undefined ? ed.errCode + ' ' + ed.message : ed));
+            fail++;
+            continue;
+          }
+          const edData = ed.data;
+          const dialogues = (edData.dialogues || []).slice()
+            .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+
+          // 找到内容为「第X章 …」开头的标题台词
+          let head = null, next = null;
+          for (const d of dialogues) {
+            if (!d || typeof d.content !== 'string') continue;
+            const converted = convertTitleText(d.content);
+            if (converted) { head = d; next = converted; break; }
+          }
+          if (!head || next === head.content) { skip++; continue; }
+
+          const body = {
+            requestId: 'save-' + Math.random().toString(36).slice(2, 12),
+            chapters: [{
+              chapterId: c.id,
+              editRevision: edData.editRevision,
+              upserts: [Object.assign({}, head, { content: next })],
+              deletedDialogueIds: [],
+              orderedDialogueIds: dialogues.map((x) => x.id)
+            }]
+          };
+          const sv = await apiJson(`/workshop/scripts/${scriptId}/editor/saves`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+          if (sv && sv.success) {
+            ok++;
+          } else {
+            console.error('[语气胶囊] 保存失败:', c.chapterTitle, sv && (sv.errCode !== undefined ? sv.errCode + ' ' + sv.message : sv));
+            fail++;
+          }
+        } catch (err) {
+          console.error('[语气胶囊] 章节处理异常:', c.chapterTitle, err);
+          fail++;
+        }
+      }
+
+      const parts = [`成功 ${ok}`];
+      if (skip) parts.push(`跳过 ${skip}`);
+      if (fail) parts.push(`失败 ${fail}`);
+      if (unmatched) parts.push(`未匹配 ${unmatched}`);
+      showToast(parts.join(' / ') + (ok ? '，刷新页面可见' : ''));
+    } finally {
+      batchBusy = false;
+    }
   }
 
   // 创建宿主节点
@@ -892,18 +915,26 @@
 
   const batchBtn = document.createElement('div');
   batchBtn.className = 'tc-chapter-btn tc-batch-btn';
+  batchBtn.id = 'tc-batch-btn';
   batchBtn.innerHTML = `<span>⚡</span><span>批量标题</span>`;
   batchBtn.title = '在章节列表勾选章节后点击：不进章节直接批量把「第X章 xxx」转为设定格式';
   batchBtn.addEventListener('mousedown', (e) => {
     e.preventDefault();
     e.stopPropagation();
   });
-  batchBtn.addEventListener('click', (e) => {
+  chapterWrap.appendChild(batchBtn);
+
+  // 触发挂在 window 捕获层（传播链最顶端）：站点若在 document 捕获阶段
+  // stopPropagation 拦截全局点击，按钮自身的监听器根本收不到事件（实测复现过）。
+  // window 捕获先于一切 document/目标层监听器，保证触发。
+  window.addEventListener('click', (e) => {
+    if (!e.isTrusted) return;
+    const btn = e.target && e.target.closest ? e.target.closest('#tc-batch-btn') : null;
+    if (!btn) return;
     e.preventDefault();
     e.stopPropagation();
     batchConvertTitles();
-  });
-  chapterWrap.appendChild(batchBtn);
+  }, true);
 
   body.appendChild(chapterWrap);
 
