@@ -6,6 +6,26 @@
   const KEY = 'tcAuthToken';
   const setToken = (t) => { if (t) document.documentElement.dataset[KEY] = String(t); };
 
+  // 审听任务章节清单：自动统计状态组合（每种组合的数量 + 一条完整示例记录）
+  const analyzeAuditChapters = (u, text) => {
+    try {
+      if (!/\/audit-tasks\/[0-9a-f]{8,}\/chapters(\?|$)/.test(u)) return;
+      const j = JSON.parse(text);
+      const recs = (j.data && j.data.records) || [];
+      if (!recs.length) return;
+      const combos = new Map();
+      recs.forEach((r) => {
+        const k = `listenAuditStatus=${r.listenAuditStatus} | 审听复核=${r.listenReviewStatusLabel || r.listenReviewStatus} | 工作室审核=${r.studioAuditStatusLabel || r.studioAuditStatus}`;
+        if (!combos.has(k)) combos.set(k, { count: 0, sample: r });
+        combos.get(k).count++;
+      });
+      console.log(`[TC状态分析] 审听章节清单共 ${recs.length} 条，状态组合：`);
+      combos.forEach((v, k) => {
+        console.log(`[TC状态分析] 组合【${k}】× ${v.count}`, '示例记录:', JSON.stringify(v.sample).slice(0, 900));
+      });
+    } catch (e) {}
+  };
+
   // ---- XHR ----
   const oh = XMLHttpRequest.prototype.setRequestHeader;
   XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
@@ -26,9 +46,10 @@
     xhr.addEventListener('load', () => {
       try {
         let resp;
-        if (xhr.responseType === 'text' || !xhr.responseType) resp = String(xhr.responseText || '').slice(0, 300);
-        else resp = '(' + xhr.responseType + ')';
-        console.log(`[TC抓包] ${m} ${u}`, body ? '请求:' + String(body).slice(0, 600) : '', '响应:' + resp);
+        if (xhr.responseType === 'text' || !xhr.responseType) resp = String(xhr.responseText || '');
+        else resp = null;
+        analyzeAuditChapters(u, resp || '');
+        console.log(`[TC抓包] ${m} ${u}`, body ? '请求:' + String(body).slice(0, 600) : '', '响应:' + (resp ? resp.slice(0, 300) : '(' + xhr.responseType + ')'));
       } catch (e) {}
     });
     return os.apply(this, arguments);
@@ -52,6 +73,7 @@
         p.then((r) => {
           try {
             r.clone().text().then((t) => {
+              analyzeAuditChapters(url, t);
               console.log(`[TC抓包] ${method} ${url}`, req ? '请求:' + String(req).slice(0, 600) : '', '响应:' + String(t).slice(0, 300));
             });
           } catch (e) {}
