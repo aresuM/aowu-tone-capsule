@@ -922,15 +922,23 @@
     e.preventDefault();
     e.stopPropagation();
   });
+  batchBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    console.log('[语气胶囊] 批量标题触发(按钮直连)');
+    batchConvertTitles();
+  });
   chapterWrap.appendChild(batchBtn);
 
-  // 触发挂在 window 捕获层（传播链最顶端）：站点若在 document 捕获阶段
-  // stopPropagation 拦截全局点击，按钮自身的监听器根本收不到事件（实测复现过）。
-  // window 捕获先于一切 document/目标层监听器，保证触发。
+  // 兜底触发：挂在 window 捕获层。
+  // 注意 Shadow DOM 重定向：事件到达 window/document 层时 e.target 已被
+  // 重定向为宿主元素，必须用 composedPath()[0] 才能拿到面板内真实目标。
   window.addEventListener('click', (e) => {
     if (!e.isTrusted) return;
-    const btn = e.target && e.target.closest ? e.target.closest('#tc-batch-btn') : null;
-    if (!btn) return;
+    const inner = e.composedPath && e.composedPath()[0];
+    const hit = inner && inner.closest ? inner.closest('#tc-batch-btn') : null;
+    if (!hit) return;
+    console.log('[语气胶囊] 批量标题触发(window捕获)');
     e.preventDefault();
     e.stopPropagation();
     batchConvertTitles();
