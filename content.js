@@ -1166,6 +1166,8 @@
   // ===== Shift 范围多选：章节列表表格（Element Plus el-table） =====
   // 记录上次点击行的勾选框；Shift+点击时把两行区间内所有行补齐为本次点击后的状态。
   // 全部走 input 元素原生 .click()，Element Plus/Vue 状态正常同步；表头全选框不参与。
+  // 稳健性：只认 isTrusted 事件作锚点（程序化 .click() 派生的合成事件会被忽略）；
+  // 补齐后经 rAF 复核最多两次——Vue 重渲染可能替换节点或回写状态，未达成的行自动重试。
   (function setupShiftMultiSelect() {
     const ROW_SEL = 'tr.el-table__row';
     let lastInput = null;
@@ -1177,7 +1179,19 @@
       if (label && label.closest(ROW_SEL)) e.preventDefault();
     }, true);
 
+    // 每次都用新鲜的 DOM 查询取区间内的勾选框，避免持有已被替换的节点
+    function rangeInputs(tbody, lo, hi, except) {
+      const rows = Array.from(tbody.querySelectorAll(':scope > ' + ROW_SEL));
+      const out = [];
+      for (let i = lo; i <= hi; i++) {
+        const cb = rows[i] && rows[i].querySelector('input[type="checkbox"]');
+        if (cb && cb !== except) out.push(cb);
+      }
+      return out;
+    }
+
     document.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
       const label = e.target.closest && e.target.closest('label.el-checkbox');
       if (!label) return;
       const row = label.closest(ROW_SEL);
@@ -1189,31 +1203,39 @@
         return;
       }
 
-      const lastRow = lastInput.closest(ROW_SEL);
       const tbody = row.parentElement;
-      const rows = tbody ? Array.from(tbody.querySelectorAll(':scope > ' + ROW_SEL)) : [];
-      const a = rows.indexOf(lastRow);
-      const b = rows.indexOf(row);
+      const rowsNow = Array.from(tbody.querySelectorAll(':scope > ' + ROW_SEL));
+      const a = rowsNow.indexOf(lastInput.closest(ROW_SEL));
+      const b = rowsNow.indexOf(row);
       lastInput = input;
       if (a === -1 || b === -1 || a === b) return;
 
       // 本次点击行由原生切换完成，目标状态 = 其切换后的状态
       const targetState = !input.checked;
-      let changed = 0;
-      for (let i = Math.min(a, b); i <= Math.max(a, b); i++) {
-        if (rows[i] === row) continue;
-        const cb = rows[i].querySelector('input[type="checkbox"]');
-        if (cb && cb.checked !== targetState) {
-          cb.click();
-          changed++;
+      const lo = Math.min(a, b);
+      const hi = Math.max(a, b);
+
+      const apply = () => {
+        let pending = 0;
+        for (const cb of rangeInputs(tbody, lo, hi, input)) {
+          if (cb.checked !== targetState) {
+            cb.click();
+            pending++;
+          }
         }
-      }
+        return pending;
+      };
+
+      apply();
+      requestAnimationFrame(() => {
+        if (apply()) requestAnimationFrame(apply);
+      });
 
       if (window.getSelection) {
         const s = window.getSelection();
         if (s) s.removeAllRanges();
       }
-      showToast(`已${targetState ? '选' : '取消'}区间 ${Math.abs(b - a) + 1} 行`);
+      showToast(`已${targetState ? '选' : '取消'}区间 ${hi - lo + 1} 行`);
     }, true);
   })();
 
