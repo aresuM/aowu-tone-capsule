@@ -570,7 +570,7 @@
         return;
       }
 
-      let ok = 0, skip = 0, fail = 0;
+      let ok = 0, skip = 0, fail = 0, done = 0;
       for (const c of targets) {
         try {
           const ed = await apiJson(`/workshop/scripts/${scriptId}/chapters/${c.id}/editor`);
@@ -630,13 +630,16 @@
           console.error('[语气胶囊] 章节处理异常:', c.chapterTitle, err);
           fail++;
         }
+        done++;
+        showToast(`批量标题 ${done}/${targets.length}（成功 ${ok} 失败 ${fail}）`, 1500);
       }
 
       const parts = [`成功 ${ok}`];
       if (skip) parts.push(`跳过 ${skip}`);
       if (fail) parts.push(`失败 ${fail}`);
       if (unmatched) parts.push(`未匹配 ${unmatched}`);
-      showToast(parts.join(' / ') + (ok ? '，刷新页面可见' : ''));
+      showToast(parts.join(' / ') + (ok ? '，刷新页面可见' : ''), 6000);
+      console.log('[语气胶囊] 批量标题完成:', parts.join(' / '));
     } finally {
       batchBusy = false;
     }
@@ -1005,13 +1008,14 @@
   panel.appendChild(toast);
 
   let toastTimer = null;
-  function showToast(msg) {
+  function showToast(msg, duration) {
+    const d = (typeof duration === 'number' && duration > 0) ? duration : 1200;
     toast.textContent = msg;
     toast.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toast.classList.remove('show');
-    }, 1200);
+    }, d);
   }
 
   container.appendChild(toggleBtn);
