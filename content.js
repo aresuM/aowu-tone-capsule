@@ -471,8 +471,16 @@
     return m ? m[1] : null;
   }
 
+  // 读取 auth-capture.js（MAIN world）捕获的网站登录令牌
+  function getAuthToken() {
+    return document.documentElement.dataset.tcAuthToken || null;
+  }
+
   async function apiJson(url, options) {
-    const res = await fetch(url, Object.assign({ credentials: 'include' }, options || {}));
+    const headers = Object.assign({}, (options && options.headers) || {});
+    const token = getAuthToken();
+    if (token) headers['Auth-Token'] = token;
+    const res = await fetch(url, Object.assign({ credentials: 'include' }, options || {}, { headers }));
     return res.json();
   }
 
@@ -529,6 +537,11 @@
       }
 
       showToast(`正在处理 ${rowTitles.length} 个章节…`);
+
+      if (!getAuthToken()) {
+        showToast('未捕获到登录令牌，请刷新页面后再试', 'warning');
+        return;
+      }
 
       let chapters;
       try {
