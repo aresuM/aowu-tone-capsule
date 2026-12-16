@@ -645,6 +645,85 @@
     }
   }
 
+  // ===== 一键提交工单：对勾选章节逐章 POST ticket-editor/close-all =====
+  // 接口（2026-12 探测）：POST /workshop/scripts/{sid}/chapters/{cid}/ticket-editor/close-all
+  // 请求体为空，需 Auth-Token 头；响应 { success, errCode, message, data }。
+  let ticketBusy = false;
+
+  async function batchSubmitTickets() {
+    if (ticketBusy) return;
+    ticketBusy = true;
+    try {
+      const scriptId = getScriptId();
+      console.log('[语气胶囊] 提交工单: scriptId=', scriptId);
+      if (!scriptId) {
+        showToast('提交工单仅在 workshop 站可用', 'warning');
+        return;
+      }
+      const rowTitles = collectCheckedRowTitles();
+      console.log('[语气胶囊] 提交工单: 勾选行数=', rowTitles.length);
+      if (!rowTitles.length) {
+        showToast('请先在章节列表中勾选要提交的章节', 'warning');
+        return;
+      }
+      if (!getAuthToken()) {
+        showToast('未捕获到登录令牌，请刷新页面后再试', 'warning');
+        return;
+      }
+
+      showToast(`准备提交 ${rowTitles.length} 个章节…`);
+
+      let chapters;
+      try {
+        chapters = await fetchAllChapters(scriptId);
+      } catch (err) {
+        console.error('[语气胶囊] 章节列表获取失败:', err);
+        showToast('章节列表获取失败: ' + err.message);
+        return;
+      }
+
+      const byTitle = new Map();
+      chapters.forEach((c) => {
+        if (c && c.chapterTitle) byTitle.set(String(c.chapterTitle).trim(), c);
+      });
+      const targets = [];
+      let unmatched = 0;
+      for (const t of rowTitles) {
+        const c = byTitle.get(t);
+        if (c) targets.push(c); else unmatched++;
+      }
+      if (!targets.length) {
+        showToast('勾选行与章节列表不匹配，请刷新页面后重试');
+        return;
+      }
+
+      let ok = 0, fail = 0, done = 0;
+      for (const c of targets) {
+        try {
+          const sv = await apiJson(`/workshop/scripts/${scriptId}/chapters/${c.id}/ticket-editor/close-all`, { method: 'POST' });
+          if (sv && sv.success) ok++;
+          else {
+            console.error('[语气胶囊] 提交失败:', c.chapterTitle, sv && (sv.errCode !== undefined ? sv.errCode + ' ' + sv.message : sv));
+            fail++;
+          }
+        } catch (err) {
+          console.error('[语气胶囊] 提交异常:', c.chapterTitle, err);
+          fail++;
+        }
+        done++;
+        showToast(`提交工单 ${done}/${targets.length}（成功 ${ok} 失败 ${fail}）`, 1500);
+      }
+
+      const parts = [`成功 ${ok}`];
+      if (fail) parts.push(`失败 ${fail}`);
+      if (unmatched) parts.push(`未匹配 ${unmatched}`);
+      showToast(parts.join(' / ') + (ok ? '，刷新页面可见' : ''), 6000);
+      console.log('[语气胶囊] 提交工单完成:', parts.join(' / '));
+    } finally {
+      ticketBusy = false;
+    }
+  }
+
   // 创建宿主节点
   const host = document.createElement('div');
   host.id = 'tone-capsule-extension-root';
@@ -823,9 +902,10 @@
       margin-bottom: 8px;
       padding-bottom: 8px;
       border-bottom: 1px dashed #e2e8f0;
+      flex-wrap: wrap;
     }
     .tc-chapter-btn {
-      flex: 1;
+      flex: 1 1 45%;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -869,6 +949,22 @@
     .tc-batch-btn:active {
       transform: scale(0.94);
       background: #bfdbfe;
+    }
+
+    /* 提交工单按钮（琥珀色变体） */
+    .tc-submit-btn {
+      background: #fffbeb;
+      color: #b45309;
+      border-color: #fde68a;
+    }
+    .tc-submit-btn:hover {
+      background: #fef3c7;
+      border-color: #fcd34d;
+      box-shadow: 0 2px 5px rgba(180, 83, 9, 0.18);
+    }
+    .tc-submit-btn:active {
+      transform: scale(0.94);
+      background: #fde68a;
     }
 
     /* 快捷提示 Toast */
@@ -962,18 +1058,43 @@
   });
   chapterWrap.appendChild(batchBtn);
 
+  const submitBtn = document.createElement('div');
+  submitBtn.className = 'tc-chapter-btn tc-submit-btn';
+  submitBtn.id = 'tc-submit-btn';
+  submitBtn.innerHTML = `<span>📨</span><span>提交工单</span>`;
+  submitBtn.title = '在章节列表勾选章节后点击：逐章提交全部工单（close-all）';
+  submitBtn.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  submitBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    console.log('[语气胶囊] 提交工单触发(按钮直连)');
+    batchSubmitTickets();
+  });
+  chapterWrap.appendChild(submitBtn);
+
   // 兜底触发：挂在 window 捕获层。
   // 注意 Shadow DOM 重定向：事件到达 window/document 层时 e.target 已被
   // 重定向为宿主元素，必须用 composedPath()[0] 才能拿到面板内真实目标。
   window.addEventListener('click', (e) => {
     if (!e.isTrusted) return;
     const inner = e.composedPath && e.composedPath()[0];
-    const hit = inner && inner.closest ? inner.closest('#tc-batch-btn') : null;
-    if (!hit) return;
-    console.log('[语气胶囊] 批量标题触发(window捕获)');
-    e.preventDefault();
-    e.stopPropagation();
-    batchConvertTitles();
+    if (!inner || !inner.closest) return;
+    if (inner.closest('#tc-batch-btn')) {
+      e.preventDefault();
+      e.stopPropagation();
+      console.log('[语气胶囊] 批量标题触发(window捕获)');
+      batchConvertTitles();
+      return;
+    }
+    if (inner.closest('#tc-submit-btn')) {
+      e.preventDefault();
+      e.stopPropagation();
+      console.log('[语气胶囊] 提交工单触发(window捕获)');
+      batchSubmitTickets();
+    }
   }, true);
 
   body.appendChild(chapterWrap);
