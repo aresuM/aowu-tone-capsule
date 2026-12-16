@@ -730,6 +730,83 @@
     }
   }
 
+  // ===== 一键提交审听：扫描审听任务内 PENDING 章节，逐章 POST ticket/submit =====
+  // 接口（2026-12 探测）：
+  //   GET  /personal/audit-tasks/{taskAuditId}/chapters?pageNo=1&pageSize=9999
+  //        → records: { id, chapterNumber, chapterTitle, listenAuditStatus(PENDING/SUBMITTED/ACCEPTED), ... }
+  //   POST /personal/audit-tasks/{taskAuditId}/chapters/{chapterId}/ticket/submit（空请求体）
+  function getTaskAuditId() {
+    const m = location.search.match(/[?&]taskAuditId=([0-9a-f]{32})/);
+    return m ? m[1] : null;
+  }
+
+  let auditBusy = false;
+
+  async function batchSubmitAudits() {
+    if (auditBusy) return;
+    auditBusy = true;
+    try {
+      const taskAuditId = getTaskAuditId();
+      console.log('[语气胶囊] 提交审听: taskAuditId=', taskAuditId);
+      if (!taskAuditId) {
+        showToast('提交审听请在审听任务页面使用', 'warning');
+        return;
+      }
+      if (!getAuthToken()) {
+        showToast('未捕获到登录令牌，请刷新页面后再试', 'warning');
+        return;
+      }
+
+      showToast('正在扫描待提交审听章节…', 3000);
+
+      let j;
+      try {
+        j = await apiJson(`/personal/audit-tasks/${taskAuditId}/chapters?pageNo=1&pageSize=9999`);
+      } catch (err) {
+        console.error('[语气胶囊] 审听清单获取失败:', err);
+        showToast('审听清单获取失败: ' + err.message);
+        return;
+      }
+      if (!j || !j.success) {
+        showToast('审听清单获取失败: ' + ((j && j.message) || '接口返回失败'));
+        return;
+      }
+      const recs = (j.data && j.data.records) || [];
+      const pending = recs.filter((r) => r && r.id && r.listenAuditStatus === 'PENDING');
+      console.log('[语气胶囊] 提交审听: 总章节=', recs.length, '待提交=', pending.length,
+        pending.length ? ('章节号: ' + pending.map((r) => r.chapterNumber).join(',')) : '');
+
+      if (!pending.length) {
+        showToast('没有待提交的审听章节', 3000);
+        return;
+      }
+
+      showToast(`发现 ${pending.length} 个待提交审听章节，开始提交…`, 3000);
+
+      let ok = 0, fail = 0, done = 0;
+      for (const r of pending) {
+        try {
+          const sv = await apiJson(`/personal/audit-tasks/${taskAuditId}/chapters/${r.id}/ticket/submit`, { method: 'POST' });
+          if (sv && sv.success) ok++;
+          else {
+            console.error('[语气胶囊] 审听提交失败:', r.chapterTitle, sv && (sv.errCode !== undefined ? sv.errCode + ' ' + sv.message : sv));
+            fail++;
+          }
+        } catch (err) {
+          console.error('[语气胶囊] 审听提交异常:', r.chapterTitle, err);
+          fail++;
+        }
+        done++;
+        showToast(`提交审听 ${done}/${pending.length}（成功 ${ok} 失败 ${fail}）`, 1500);
+      }
+
+      showToast(`审听提交完成：成功 ${ok}${fail ? ' / 失败 ' + fail : ''}（共 ${pending.length} 章）`, 6000);
+      console.log('[语气胶囊] 提交审听完成:', `成功 ${ok}, 失败 ${fail}, 共 ${pending.length}`);
+    } finally {
+      auditBusy = false;
+    }
+  }
+
   // 创建宿主节点
   const host = document.createElement('div');
   host.id = 'tone-capsule-extension-root';
@@ -973,6 +1050,22 @@
       background: #fde68a;
     }
 
+    /* 提交审听按钮（天蓝变体） */
+    .tc-audit-btn {
+      background: #f0f9ff;
+      color: #0369a1;
+      border-color: #bae6fd;
+    }
+    .tc-audit-btn:hover {
+      background: #e0f2fe;
+      border-color: #7dd3fc;
+      box-shadow: 0 2px 5px rgba(3, 105, 161, 0.18);
+    }
+    .tc-audit-btn:active {
+      transform: scale(0.94);
+      background: #bae6fd;
+    }
+
     /* 快捷提示 Toast */
     .tc-toast {
       position: absolute;
@@ -1081,6 +1174,23 @@
   });
   chapterWrap.appendChild(submitBtn);
 
+  const auditBtn = document.createElement('div');
+  auditBtn.className = 'tc-chapter-btn tc-audit-btn';
+  auditBtn.id = 'tc-audit-btn';
+  auditBtn.innerHTML = `<span>✅</span><span>提交审听</span>`;
+  auditBtn.title = '一键提交：自动扫描审听任务内待提交（审听中）的章节并逐章提交';
+  auditBtn.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  auditBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    console.log('[语气胶囊] 提交审听触发(按钮直连)');
+    batchSubmitAudits();
+  });
+  chapterWrap.appendChild(auditBtn);
+
   // 兜底触发：挂在 window 捕获层。
   // 注意 Shadow DOM 重定向：事件到达 window/document 层时 e.target 已被
   // 重定向为宿主元素，必须用 composedPath()[0] 才能拿到面板内真实目标。
@@ -1100,6 +1210,13 @@
       e.stopPropagation();
       console.log('[语气胶囊] 提交工单触发(window捕获)');
       batchSubmitTickets();
+      return;
+    }
+    if (inner.closest('#tc-audit-btn')) {
+      e.preventDefault();
+      e.stopPropagation();
+      console.log('[语气胶囊] 提交审听触发(window捕获)');
+      batchSubmitAudits();
     }
   }, true);
 
