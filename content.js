@@ -466,8 +466,8 @@
   function getScriptId() {
     let m = location.pathname.match(/\/workshop\/scripts\/([0-9a-f]+)/);
     if (m) return m[1];
-    // 章节列表/详情页把 scriptId 放在查询参数 id=（如 /workshop/script-detail?id=<32位hex>）
-    m = location.search.match(/[?&]id=([0-9a-f]{32})/);
+    // 列表/详情页把 id 放在查询参数：scriptId= 或 id=（32位hex）
+    m = location.search.match(/[?&](?:scriptId|id)=([0-9a-f]{32})/);
     return m ? m[1] : null;
   }
 
@@ -645,9 +645,12 @@
     }
   }
 
-  // ===== 一键提交工单：对勾选章节逐章 POST ticket-editor/close-all =====
-  // 接口（2026-12 探测）：POST /workshop/scripts/{sid}/chapters/{cid}/ticket-editor/close-all
-  // 请求体为空，需 Auth-Token 头；响应 { success, errCode, message, data }。
+  // ===== 一键提交工单：扫描全剧本待提交章节，逐章 POST ticket-editor/close-all =====
+  // 接口（2026-12 探测）：
+  //   GET  /workshop/scripts/{sid}/tickets?pageNo=&pageSize=50 → 每章一条：
+  //        { chapterId, chapterNumber, chapterTitle, totalTickets, closedTickets, ticketStatus, ... }
+  //   POST /workshop/scripts/{sid}/chapters/{cid}/ticket-editor/close-all（空请求体+Auth-Token）
+  //        → data = 本次关闭的工单数
   let ticketBusy = false;
 
   async function batchSubmitTickets() {
@@ -660,65 +663,68 @@
         showToast('提交工单仅在 workshop 站可用', 'warning');
         return;
       }
-      const rowTitles = collectCheckedRowTitles();
-      console.log('[语气胶囊] 提交工单: 勾选行数=', rowTitles.length);
-      if (!rowTitles.length) {
-        showToast('请先在章节列表中勾选要提交的章节', 'warning');
-        return;
-      }
       if (!getAuthToken()) {
         showToast('未捕获到登录令牌，请刷新页面后再试', 'warning');
         return;
       }
 
-      showToast(`准备提交 ${rowTitles.length} 个章节…`);
+      showToast('正在扫描待提交工单…', 3000);
 
-      let chapters;
-      try {
-        chapters = await fetchAllChapters(scriptId);
-      } catch (err) {
-        console.error('[语气胶囊] 章节列表获取失败:', err);
-        showToast('章节列表获取失败: ' + err.message);
-        return;
-      }
-
-      const byTitle = new Map();
-      chapters.forEach((c) => {
-        if (c && c.chapterTitle) byTitle.set(String(c.chapterTitle).trim(), c);
-      });
-      const targets = [];
-      let unmatched = 0;
-      for (const t of rowTitles) {
-        const c = byTitle.get(t);
-        if (c) targets.push(c); else unmatched++;
-      }
-      if (!targets.length) {
-        showToast('勾选行与章节列表不匹配，请刷新页面后重试');
-        return;
-      }
-
-      let ok = 0, fail = 0, done = 0;
-      for (const c of targets) {
+      // 分页拉取工单状态（网站原生 pageSize=50，静默截断风险用小页循环规避）
+      const pending = [];
+      let page = 1;
+      const PAGE_SIZE = 50;
+      while (page <= 200) {
+        let j;
         try {
-          const sv = await apiJson(`/workshop/scripts/${scriptId}/chapters/${c.id}/ticket-editor/close-all`, { method: 'POST' });
-          if (sv && sv.success) ok++;
-          else {
-            console.error('[语气胶囊] 提交失败:', c.chapterTitle, sv && (sv.errCode !== undefined ? sv.errCode + ' ' + sv.message : sv));
+          j = await apiJson(`/workshop/scripts/${scriptId}/tickets?pageNo=${page}&pageSize=${PAGE_SIZE}`);
+        } catch (err) {
+          console.error('[语气胶囊] 工单列表获取失败:', err);
+          showToast('工单列表获取失败: ' + err.message);
+          return;
+        }
+        if (!j || !j.success) {
+          showToast('工单列表获取失败: ' + ((j && j.message) || '接口返回失败'));
+          return;
+        }
+        const recs = (j.data && j.data.records) || [];
+        recs.forEach((r) => {
+          if (r && r.chapterId && Number(r.totalTickets) > Number(r.closedTickets)) pending.push(r);
+        });
+        if (recs.length < PAGE_SIZE) break;
+        page++;
+      }
+      console.log('[语气胶囊] 提交工单: 待提交章节数=', pending.length,
+        pending.length ? ('章节号: ' + pending.map((r) => r.chapterNumber).join(',')) : '');
+
+      if (!pending.length) {
+        showToast('没有待提交的工单', 3000);
+        return;
+      }
+
+      showToast(`发现 ${pending.length} 个未提交章节，开始提交…`, 3000);
+
+      let ok = 0, fail = 0, closed = 0, done = 0;
+      for (const r of pending) {
+        try {
+          const sv = await apiJson(`/workshop/scripts/${scriptId}/chapters/${r.chapterId}/ticket-editor/close-all`, { method: 'POST' });
+          if (sv && sv.success) {
+            ok++;
+            closed += Number(sv.data) || 0;
+          } else {
+            console.error('[语气胶囊] 提交失败:', r.chapterTitle, sv && (sv.errCode !== undefined ? sv.errCode + ' ' + sv.message : sv));
             fail++;
           }
         } catch (err) {
-          console.error('[语气胶囊] 提交异常:', c.chapterTitle, err);
+          console.error('[语气胶囊] 提交异常:', r.chapterTitle, err);
           fail++;
         }
         done++;
-        showToast(`提交工单 ${done}/${targets.length}（成功 ${ok} 失败 ${fail}）`, 1500);
+        showToast(`提交工单 ${done}/${pending.length}（成功 ${ok}，关闭工单 ${closed}）`, 1500);
       }
 
-      const parts = [`成功 ${ok}`];
-      if (fail) parts.push(`失败 ${fail}`);
-      if (unmatched) parts.push(`未匹配 ${unmatched}`);
-      showToast(parts.join(' / ') + (ok ? '，刷新页面可见' : ''), 6000);
-      console.log('[语气胶囊] 提交工单完成:', parts.join(' / '));
+      showToast(`提交完成：章节 成功 ${ok}${fail ? ' / 失败 ' + fail : ''}，共关闭工单 ${closed} 条`, 6000);
+      console.log('[语气胶囊] 提交工单完成:', `成功章节 ${ok}, 失败 ${fail}, 关闭工单 ${closed}`);
     } finally {
       ticketBusy = false;
     }
@@ -1062,7 +1068,7 @@
   submitBtn.className = 'tc-chapter-btn tc-submit-btn';
   submitBtn.id = 'tc-submit-btn';
   submitBtn.innerHTML = `<span>📨</span><span>提交工单</span>`;
-  submitBtn.title = '在章节列表勾选章节后点击：逐章提交全部工单（close-all）';
+  submitBtn.title = '一键提交：自动扫描本剧本所有未提交工单的章节并逐章提交';
   submitBtn.addEventListener('mousedown', (e) => {
     e.preventDefault();
     e.stopPropagation();
