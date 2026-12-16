@@ -1,0 +1,1031 @@
+(() => {
+  // 防止重复注入
+  if (document.getElementById('tone-capsule-extension-root')) return;
+
+  // TONE_ITEMS 统一来自 tone-items.js（manifest content_scripts 中先于本文件注入，隔离世界共享作用域）
+
+  // 用户自定义的章节量词（popup 中配置，默认“集”）
+  let chapterUnit = '集';
+  // 是否保留副标题：true 保留「第XX集 副标题」，false 只留「第XX集」
+  let keepSubtitle = false;
+
+  // 章节标题匹配：第 + 数字 + 章（允许数字前后含空格，如 “第 1102 章”）
+  const chapterPattern = () => /第\s*(\d+)\s*章/g;
+
+  // 记录最后一次获得焦点的可编辑元素
+  let lastActiveElement = null;
+
+  function isEditable(el) {
+    if (!el) return false;
+    const tagName = el.tagName ? el.tagName.toLowerCase() : '';
+    if (tagName === 'textarea') return true;
+    if (tagName === 'input') {
+      const type = (el.type || 'text').toLowerCase();
+      return ['text', 'search', 'url', 'email', 'password', 'tel', ''].includes(type);
+    }
+    return el.isContentEditable || el.getAttribute?.('contenteditable') === 'true';
+  }
+
+  // 全局捕获输入框焦点
+  document.addEventListener('focusin', (e) => {
+    if (isEditable(e.target)) {
+      lastActiveElement = e.target;
+    }
+  }, true);
+
+  // 插入文本核心函数
+  function insertToneText(text) {
+    let target = document.activeElement;
+
+    // 若当前无激活元素或非可编辑元素，唤回最后记录的输入框
+    if (!isEditable(target)) {
+      if (isEditable(lastActiveElement)) {
+        target = lastActiveElement;
+        target.focus();
+      }
+    }
+
+    if (!target || !isEditable(target)) {
+      showToast('请先在网页输入框点一下以获得光标', 'warning');
+      return;
+    }
+
+    // 优先使用 execCommand，保持撤销栈与 React/Vue/Angular 受控状态同步
+    const success = document.execCommand('insertText', false, text);
+    if (!success) {
+      if ('selectionStart' in target && typeof target.selectionStart === 'number') {
+        const start = target.selectionStart;
+        const end = target.selectionEnd;
+        const val = target.value;
+        target.value = val.slice(0, start) + text + val.slice(end);
+        target.selectionStart = target.selectionEnd = start + text.length;
+        target.dispatchEvent(new Event('input', { bubbles: true }));
+        target.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+
+    showToast(`已插入 ${text}`);
+  }
+
+  // ===== 章节编号转换：把光标处的章节标记改为「前缀 + 数字 + 单位」 =====
+
+  // 用户自定义的章节前缀（默认「第」）
+  let chapterPrefix = '第';
+
+  // 收集文本中所有章节标记候选，支持三种形态：
+  //   A) 第1102章 —— 前缀 + 数字 + 「章」
+  //   B) 第1102   —— 前缀 + 数字，且后面不紧跟汉字/字母数字
+  //   C) 1102     —— 行首裸数字（无前缀、无「章」），后面不紧跟汉字/字母数字
+  //
+  // B、C 的后缀守卫：数字后紧跟汉字/字母数字时，视为该处已有独立单位或文字
+  // （如「第1102回」「第1102节」「1102章」），不作转换，避免误伤与半截拆分。
+  const AFTER_NUM_GUARD = '(?![A-Za-z0-9\\u4e00-\\u9fa5])';
+
+  function collectChapterMarkers(text) {
+    const markers = [];
+    let m;
+
+    // A) 完整形态：明确以「章」结尾
+    const reA = /第\s*(\d+)\s*章/g;
+    while ((m = reA.exec(text)) !== null) {
+      markers.push({ start: m.index, end: m.index + m[0].length, num: m[1] });
+    }
+
+    // B) 有前缀无「章」
+    const reB = new RegExp('第\\s*(\\d+)' + AFTER_NUM_GUARD, 'g');
+    while ((m = reB.exec(text)) !== null) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (markers.some((x) => start < x.end && end > x.start)) continue;
+      markers.push({ start, end, num: m[1] });
+    }
+
+    // C) 行首裸数字
+    const reC = new RegExp('(?:^|\\n)[ \\t]*(\\d+)' + AFTER_NUM_GUARD, 'g');
+    while ((m = reC.exec(text)) !== null) {
+      const start = m.index + m[0].indexOf(m[1]);
+      const end = start + m[1].length;
+      if (markers.some((x) => start < x.end && end > x.start)) continue;
+      markers.push({ start, end, num: m[1] });
+    }
+
+    markers.sort((a, b) => a.start - b.start);
+    return markers;
+  }
+
+  // 在一段文本中查找离光标最近的一处章节标记
+  function findNearestChapter(text, caret) {
+    const markers = collectChapterMarkers(text);
+    let best = null;
+    for (const mk of markers) {
+      const dist = caret >= mk.start && caret <= mk.end
+        ? 0
+        : Math.min(Math.abs(caret - mk.start), Math.abs(caret - mk.end));
+      if (!best || dist < best.dist) best = { ...mk, dist };
+    }
+    return best;
+  }
+
+  // 计算副标题的结束下标：章节标记之后的剩余文本（去掉尾部空白）
+  // 边界：行尾 或 下一个章节标记，两者取先到者，避免误删后续章节
+  function findSubtitleEnd(text, hit, markers) {
+    let limit = text.length;
+
+    const nl = text.indexOf('\n', hit.end);
+    if (nl !== -1) limit = nl;
+
+    for (const mk of markers) {
+      if (mk.start >= hit.end && mk.start < limit) {
+        limit = mk.start;
+        break;
+      }
+    }
+
+    const rest = text.slice(hit.end, limit).replace(/\s+$/, '');
+    return hit.end + rest.length;
+  }
+
+  // 规划替换：返回需被替换的区间 [start, end) 与替换后的文本
+  //   保留副标题：只替换章节标记本身，其余原样不动
+  //   不保留副标题：连同后面的副标题一并抹掉，只留下「前缀 + 数字 + 单位」
+  function planChapterReplace(text, hit, markers) {
+    const replacement = `${chapterPrefix}${hit.num}${chapterUnit}`;
+    if (keepSubtitle) {
+      return { start: hit.start, end: hit.end, text: replacement };
+    }
+    const end = findSubtitleEnd(text, hit, markers);
+    return { start: hit.start, end, text: replacement };
+  }
+
+  // 解析当前应操作的可编辑目标：当前焦点优先，否则回退到最后聚焦过的输入框
+  function resolveEditableTarget() {
+    let target = document.activeElement;
+    if (!isEditable(target) && isEditable(lastActiveElement)) {
+      target = lastActiveElement;
+      target.focus();
+    }
+    return isEditable(target) ? target : null;
+  }
+
+  // input / textarea：把命中的章节标记替换为「前缀 + 数字 + 单位」
+  function convertChapterInInput(target) {
+    const text = target.value || '';
+    const caret = typeof target.selectionStart === 'number' ? target.selectionStart : 0;
+    const markers = collectChapterMarkers(text);
+    const hit = findNearestChapter(text, caret);
+    if (!hit) return null;
+
+    const plan = planChapterReplace(text, hit, markers);
+    target.focus();
+    target.setSelectionRange(plan.start, plan.end);
+
+    // 优先 execCommand，兼容 React/Vue 受控组件并保留撤销栈
+    let ok = false;
+    try {
+      ok = document.execCommand('insertText', false, plan.text);
+    } catch (err) {
+      ok = false;
+    }
+
+    if (!ok) {
+      const proto = target instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value');
+      const next = text.slice(0, plan.start) + plan.text + text.slice(plan.end);
+      if (setter && setter.set) setter.set.call(target, next);
+      else target.value = next;
+      const caretPos = plan.start + plan.text.length;
+      try {
+        target.setSelectionRange(caretPos, caretPos);
+      } catch (err) {}
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+      target.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    return { num: hit.num, removedSubtitle: plan.end > hit.end };
+  }
+
+  const EDITABLE_BLOCK_TAGS = new Set([
+    'P', 'DIV', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+    'SECTION', 'ARTICLE', 'TD', 'BLOCKQUOTE'
+  ]);
+
+  // contenteditable：定位光标所在块级元素，收集其中的文本节点与纯文本
+  function collectEditableScope(root) {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return null;
+    const range = sel.getRangeAt(0);
+    const container = range.startContainer;
+    if (!root.contains(container)) return null;
+
+    // 作用域限定在光标所在块级元素内，避免跨段落误匹配
+    let block = container.nodeType === Node.TEXT_NODE ? container.parentElement : container;
+    while (block && block !== root && !EDITABLE_BLOCK_TAGS.has(block.tagName)) {
+      block = block.parentElement;
+    }
+    if (!block) block = root;
+
+    const nodes = [];
+    let full = '';
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const n = walker.currentNode;
+      nodes.push({ node: n, start: full.length, len: n.nodeValue.length });
+      full += n.nodeValue;
+    }
+    if (!nodes.length) return null;
+
+    let caretIndex = 0;
+    if (container.nodeType === Node.TEXT_NODE) {
+      const item = nodes.find((x) => x.node === container);
+      if (!item) return null;
+      caretIndex = item.start + Math.min(range.startOffset, item.len);
+    } else {
+      caretIndex = nodes[0].start;
+    }
+    return { block, nodes, full, caretIndex };
+  }
+
+  // 将纯文本的全局下标映射回 DOM 位置
+  function locateInNodes(nodes, index) {
+    for (const item of nodes) {
+      if (index >= item.start && index < item.start + item.len) {
+        return { node: item.node, offset: index - item.start };
+      }
+    }
+    const last = nodes[nodes.length - 1];
+    return { node: last.node, offset: last.len };
+  }
+
+  // contenteditable：执行替换
+  function convertChapterInEditable(target) {
+    const scope = collectEditableScope(target);
+    if (!scope) return null;
+
+    const markers = collectChapterMarkers(scope.full);
+    const hit = findNearestChapter(scope.full, scope.caretIndex);
+    if (!hit) return null;
+
+    const plan = planChapterReplace(scope.full, hit, markers);
+    const startPos = locateInNodes(scope.nodes, plan.start);
+    const endPos = locateInNodes(scope.nodes, plan.end);
+
+    const range = document.createRange();
+    range.setStart(startPos.node, startPos.offset);
+    range.setEnd(endPos.node, endPos.offset);
+
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+
+    let ok = false;
+    try {
+      ok = document.execCommand('insertText', false, plan.text);
+    } catch (err) {
+      ok = false;
+    }
+
+    if (!ok) {
+      range.deleteContents();
+      range.insertNode(document.createTextNode(plan.text));
+      target.dispatchEvent(new InputEvent('input', {
+        bubbles: true,
+        inputType: 'insertText',
+        data: plan.text
+      }));
+    }
+    return { num: hit.num, removedSubtitle: plan.end > hit.end };
+  }
+
+  // ===== 自动模式：无需先点进段落，直接扫描页面上以章节编号开头的可编辑行 =====
+
+  const AUTO_SCAN_SELECTOR = [
+    '.script-text',
+    '[contenteditable="true"]',
+    'textarea',
+    'input[type="text"]'
+  ].join(',');
+
+  function getEditableText(el) {
+    const tag = el.tagName ? el.tagName.toLowerCase() : '';
+    if (tag === 'textarea' || tag === 'input') return el.value || '';
+    return el.textContent || '';
+  }
+
+  // 仅当章节标记位于文本开头（允许前导空白）且带「第」前缀才判定为标题行，
+  // 避免把台词中出现的「第X章」或以数字开头的台词误当标题改掉。
+  function findLeadingChapter(text) {
+    const markers = collectChapterMarkers(text);
+    if (!markers.length) return null;
+    const lead = text.length - text.replace(/^\s+/, '').length;
+    const hit = markers.find((mk) => mk.start === lead && text[mk.start] === '第');
+    return hit ? { hit, markers } : null;
+  }
+
+  // 把替换方案写入元素。
+  // 关键：必须走「聚焦 → 选区 → execCommand(insertText) → 失焦」的原生链路，
+  // 与用户手动输入完全一致。目标站（Vue 3）依赖真实 input 事件写 state，
+  // 并在 blur 时才登记修改历史与脏状态；只改 DOM + 合成事件不会触发其保存机制。
+  function applyPlanToElement(el, text, plan) {
+    const tag = el.tagName ? el.tagName.toLowerCase() : '';
+    const isField = tag === 'textarea' || tag === 'input';
+    const prevActive = document.activeElement;
+
+    el.focus({ preventScroll: true });
+
+    let ok = false;
+
+    if (isField) {
+      try {
+        el.setSelectionRange(plan.start, plan.end);
+      } catch (err) {}
+      try {
+        ok = document.execCommand('insertText', false, plan.text);
+      } catch (err) {
+        ok = false;
+      }
+      if (!ok) {
+        const proto = tag === 'textarea'
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value');
+        const next = text.slice(0, plan.start) + plan.text + text.slice(plan.end);
+        if (setter && setter.set) setter.set.call(el, next);
+        else el.value = next;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    } else {
+      const nodes = [];
+      let full = '';
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const n = walker.currentNode;
+        nodes.push({ node: n, start: full.length, len: n.nodeValue.length });
+        full += n.nodeValue;
+      }
+      if (!nodes.length || full !== text) {
+        el.blur();
+        return false;
+      }
+
+      const startPos = locateInNodes(nodes, plan.start);
+      const endPos = locateInNodes(nodes, plan.end);
+      const range = document.createRange();
+      range.setStart(startPos.node, startPos.offset);
+      range.setEnd(endPos.node, endPos.offset);
+
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+
+      try {
+        ok = document.execCommand('insertText', false, plan.text);
+      } catch (err) {
+        ok = false;
+      }
+
+      if (!ok) {
+        range.deleteContents();
+        range.insertNode(document.createTextNode(plan.text));
+        el.dispatchEvent(new InputEvent('input', {
+          bubbles: true,
+          inputType: 'insertText',
+          data: plan.text
+        }));
+      }
+    }
+
+    // 失焦：触发页面 onBlur → endEdit，登记历史与脏状态，「保存」才会带上这次修改
+    el.blur();
+
+    // 若此前焦点在别处，礼貌归还
+    if (prevActive && prevActive !== el && isEditable(prevActive)) {
+      try {
+        prevActive.focus({ preventScroll: true });
+      } catch (err) {}
+    }
+
+    return true;
+  }
+
+  // 按 DOM 顺序找到第一个标题行并修改，只改一处（章节标题通常只有 1 个且在首行）
+  function convertChaptersInPage() {
+    const elements = document.querySelectorAll(AUTO_SCAN_SELECTOR);
+
+    for (const el of elements) {
+      if (!isEditable(el)) continue;
+      if (el.getClientRects().length === 0) continue; // 跳过不可见元素
+
+      const text = getEditableText(el);
+      const found = findLeadingChapter(text);
+      if (!found) continue;
+
+      const plan = planChapterReplace(text, found.hit, found.markers);
+      if (plan.text === text.slice(plan.start, plan.end)) continue;
+      if (!applyPlanToElement(el, text, plan)) continue;
+
+      return { num: found.hit.num, removedSubtitle: plan.end > found.hit.end };
+    }
+
+    return null;
+  }
+
+  // 转换入口
+  function convertChapterUnit() {
+    let result = null;
+
+    // 优先：光标所在（或最近聚焦）的输入框内就近匹配章节标记
+    const target = resolveEditableTarget();
+    if (target) {
+      const isRich = target.isContentEditable || target.getAttribute?.('contenteditable') === 'true';
+      result = isRich ? convertChapterInEditable(target) : convertChapterInInput(target);
+    }
+
+    // 回退：未点进段落，或光标处没有章节标记 → 自动定位页面首个标题行
+    if (!result) result = convertChaptersInPage();
+
+    if (!result) {
+      showToast('未找到章节标题（需以「第X章」开头）', 'warning');
+      return;
+    }
+
+    const label = `${chapterPrefix}${result.num}${chapterUnit}`;
+    showToast(result.removedSubtitle
+      ? `已改为 ${label}（副标题已移除）`
+      : `已改为 ${label}`);
+  }
+
+  // 创建宿主节点
+  const host = document.createElement('div');
+  host.id = 'tone-capsule-extension-root';
+  document.documentElement.appendChild(host);
+
+  // 采用 Shadow DOM 确保样式不受宿主页面任何 CSS 污染
+  const shadow = host.attachShadow({ mode: 'open' });
+
+  // 构造内嵌样式
+  const style = document.createElement('style');
+  style.textContent = `
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      user-select: none;
+    }
+
+    .tc-container {
+      position: fixed;
+      right: 20px;
+      top: 100px;
+      z-index: 2147483647;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      filter: drop-shadow(0 10px 25px rgba(0, 0, 0, 0.15));
+      transition: opacity 0.2s ease;
+    }
+
+    .tc-container.hidden {
+      display: none !important;
+    }
+
+    /* 非目标路由（如 gstudios 的非 /editor 页面）时隐藏 */
+    .tc-container.route-off {
+      display: none !important;
+    }
+
+    /* 迷你触发胶囊（折叠状态） */
+    .tc-toggle-btn {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+      color: #ffffff;
+      padding: 7px 13px;
+      border-radius: 9999px;
+      cursor: grab;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 4px 12px rgba(99, 102, 241, 0.4);
+      transition: box-shadow 0.2s ease;
+      touch-action: none;
+    }
+    .tc-toggle-btn:hover {
+      box-shadow: 0 6px 16px rgba(99, 102, 241, 0.5);
+    }
+    .tc-toggle-btn:active {
+      cursor: grabbing;
+    }
+
+    /* 胶囊面板主体 */
+    .tc-panel {
+      width: 236px;
+      background: #ffffff;
+      border: 1px solid rgba(226, 232, 240, 0.9);
+      border-radius: 16px;
+      box-shadow: 0 20px 30px -10px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.04);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      backdrop-filter: blur(16px);
+      animation: tcFadeIn 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    @keyframes tcFadeIn {
+      from { opacity: 0; transform: translateY(-8px) scale(0.97); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    /* 面板顶部把手与标题（支持自由拖拽） */
+    .tc-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      background: #f8fafc;
+      border-bottom: 1px solid #edf2f7;
+      cursor: grab;
+    }
+    .tc-header:active {
+      cursor: grabbing;
+    }
+    .tc-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #1e293b;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      pointer-events: none;
+    }
+    .tc-title span.tc-badge {
+      font-size: 10px;
+      font-weight: 600;
+      color: #4f46e5;
+      background: #e0e7ff;
+      padding: 2px 6px;
+      border-radius: 9999px;
+    }
+    .tc-close-btn {
+      width: 24px;
+      height: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 6px;
+      cursor: pointer;
+      color: #64748b;
+      transition: background 0.15s, color 0.15s;
+    }
+    .tc-close-btn:hover {
+      background: #e2e8f0;
+      color: #0f172a;
+    }
+
+    /* 胶囊列表区域 - 自然撑开，无多余滚动条 */
+    .tc-body {
+      padding: 10px;
+      max-height: 85vh;
+      overflow-y: visible;
+    }
+
+    .tc-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 5px;
+    }
+
+    /* 单个中文胶囊按钮 - 胶囊更小，文字放大一号更清晰 */
+    .tc-pill {
+      background: #f1f5f9;
+      color: #1e293b;
+      border: 1px solid #e2e8f0;
+      border-radius: 9999px;
+      padding: 4px 6px;
+      font-size: 13.5px;
+      font-weight: 600;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.16s ease;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      position: relative;
+    }
+    .tc-pill:hover {
+      background: #e0e7ff;
+      color: #4338ca;
+      border-color: #c7d2fe;
+      transform: translateY(-1px);
+      box-shadow: 0 2px 5px rgba(99, 102, 241, 0.15);
+    }
+    .tc-pill:active {
+      transform: scale(0.94);
+      background: #c7d2fe;
+    }
+
+    /* 章节编号转换工具条 */
+    .tc-chapter-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+      padding-bottom: 8px;
+      border-bottom: 1px dashed #e2e8f0;
+    }
+    .tc-chapter-btn {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      background: #ecfdf5;
+      color: #047857;
+      border: 1px solid #a7f3d0;
+      border-radius: 9999px;
+      padding: 6px 10px;
+      font-size: 13px;
+      font-weight: 700;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.16s ease;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .tc-chapter-btn:hover {
+      background: #d1fae5;
+      border-color: #6ee7b7;
+      transform: translateY(-1px);
+      box-shadow: 0 2px 5px rgba(4, 120, 87, 0.18);
+    }
+    .tc-chapter-btn:active {
+      transform: scale(0.94);
+      background: #a7f3d0;
+    }
+
+    /* 快捷提示 Toast */
+    .tc-toast {
+      position: absolute;
+      bottom: -36px;
+      right: 0;
+      background: rgba(15, 23, 42, 0.88);
+      color: #ffffff;
+      font-size: 11px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(4px);
+      transition: all 0.2s ease;
+      white-space: nowrap;
+    }
+    .tc-toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  `;
+  shadow.appendChild(style);
+
+  // 面板容器
+  const container = document.createElement('div');
+  container.className = 'tc-container';
+
+  // 迷你收起状态图标
+  const toggleBtn = document.createElement('div');
+  toggleBtn.className = 'tc-toggle-btn';
+  toggleBtn.style.display = 'none';
+  toggleBtn.innerHTML = `🎙️ <span>语气胶囊</span>`;
+
+  // 面板结构
+  const panel = document.createElement('div');
+  panel.className = 'tc-panel';
+
+  // 面板头部
+  const header = document.createElement('div');
+  header.className = 'tc-header';
+  header.title = '按住可自由拖拽移动到屏幕任意位置';
+  header.innerHTML = `
+    <div class="tc-title">
+      🎙️ 语气胶囊
+      <span class="tc-badge">${TONE_ITEMS.length}项</span>
+    </div>
+    <div class="tc-close-btn" title="收起为小胶囊">✕</div>
+  `;
+
+  // 胶囊列表容器
+  const body = document.createElement('div');
+  body.className = 'tc-body';
+
+  // 章节编号转换工具条（修改标题格式）
+  const chapterWrap = document.createElement('div');
+  chapterWrap.className = 'tc-chapter-wrap';
+
+  const chapterBtn = document.createElement('div');
+  chapterBtn.className = 'tc-chapter-btn';
+  chapterBtn.innerHTML = `<span class="tc-chapter-icon">📖</span><span class="tc-chapter-text">修改标题</span>`;
+
+  // mousedown preventDefault 防止点击按钮时输入框丢失焦点
+  chapterBtn.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  chapterBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    convertChapterUnit();
+  });
+
+  chapterWrap.appendChild(chapterBtn);
+  body.appendChild(chapterWrap);
+
+  const grid = document.createElement('div');
+  grid.className = 'tc-grid';
+
+  // 渲染每一个中文胶囊
+  TONE_ITEMS.forEach((item) => {
+    const pill = document.createElement('div');
+    pill.className = 'tc-pill';
+    pill.textContent = item.label;
+    pill.title = `点击输入：${item.value}`;
+
+    // 重点：使用 mousedown preventDefault 阻止输入框丢失焦点
+    pill.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      insertToneText(item.value);
+    });
+
+    grid.appendChild(pill);
+  });
+
+  body.appendChild(grid);
+  panel.appendChild(header);
+  panel.appendChild(body);
+
+  // Toast 提示
+  const toast = document.createElement('div');
+  toast.className = 'tc-toast';
+  panel.appendChild(toast);
+
+  let toastTimer = null;
+  function showToast(msg) {
+    toast.textContent = msg;
+    toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toast.classList.remove('show');
+    }, 1200);
+  }
+
+  container.appendChild(toggleBtn);
+  container.appendChild(panel);
+  shadow.appendChild(container);
+
+  // 折叠 / 展开交互
+  const closeBtn = header.querySelector('.tc-close-btn');
+  closeBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    panel.style.display = 'none';
+    toggleBtn.style.display = 'flex';
+    localStorage.setItem('tc_collapsed', '1');
+  });
+
+  function expandPanel() {
+    toggleBtn.style.display = 'none';
+    panel.style.display = 'flex';
+    localStorage.setItem('tc_collapsed', '0');
+
+    // 展开时边界防溢出保护：若当前位置过于贴近右侧，自动往左微移，确保大面板完全可见
+    const currentLeft = container.offsetLeft;
+    const panelWidth = 240;
+    if (currentLeft + panelWidth > window.innerWidth) {
+      const safeLeft = Math.max(10, window.innerWidth - panelWidth - 10);
+      container.style.left = `${safeLeft}px`;
+      localStorage.setItem('tc_pos_left', `${safeLeft}px`);
+    }
+  }
+
+  // 迷你收起状态胶囊：既支持点击展开，又支持自由拖拽移动
+  let toggleDrag = false;
+  let toggleMoved = false;
+  let toggleStartX = 0;
+  let toggleStartY = 0;
+  let toggleInitLeft = 0;
+  let toggleInitTop = 0;
+
+  toggleBtn.addEventListener('pointerdown', (e) => {
+    toggleDrag = true;
+    toggleMoved = false;
+    toggleStartX = e.clientX;
+    toggleStartY = e.clientY;
+
+    const rect = container.getBoundingClientRect();
+    toggleInitLeft = rect.left;
+    toggleInitTop = rect.top;
+
+    container.style.right = 'auto';
+    container.style.left = `${toggleInitLeft}px`;
+    container.style.top = `${toggleInitTop}px`;
+
+    toggleBtn.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+
+  toggleBtn.addEventListener('pointermove', (e) => {
+    if (!toggleDrag) return;
+    const dx = e.clientX - toggleStartX;
+    const dy = e.clientY - toggleStartY;
+
+    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+      toggleMoved = true;
+    }
+
+    if (toggleMoved) {
+      let newLeft = toggleInitLeft + dx;
+      let newTop = toggleInitTop + dy;
+
+      const maxLeft = window.innerWidth - toggleBtn.offsetWidth - 8;
+      const maxTop = window.innerHeight - 40;
+
+      if (newLeft < 8) newLeft = 8;
+      if (newLeft > maxLeft) newLeft = maxLeft;
+      if (newTop < 8) newTop = 8;
+      if (newTop > maxTop) newTop = maxTop;
+
+      container.style.left = `${newLeft}px`;
+      container.style.top = `${newTop}px`;
+    }
+  });
+
+  function stopToggleDrag(e) {
+    if (!toggleDrag) return;
+    toggleDrag = false;
+    try {
+      if (toggleBtn.hasPointerCapture(e.pointerId)) {
+        toggleBtn.releasePointerCapture(e.pointerId);
+      }
+    } catch (err) {}
+
+    if (toggleMoved) {
+      // 若发生拖动，保存新位置，不展开
+      localStorage.setItem('tc_pos_left', container.style.left);
+      localStorage.setItem('tc_pos_top', container.style.top);
+    } else {
+      // 纯粹轻点，展开面板
+      expandPanel();
+    }
+  }
+
+  toggleBtn.addEventListener('pointerup', stopToggleDrag);
+  toggleBtn.addEventListener('pointercancel', stopToggleDrag);
+
+  // 读取上次折叠记忆
+  if (localStorage.getItem('tc_collapsed') === '1') {
+    panel.style.display = 'none';
+    toggleBtn.style.display = 'flex';
+  }
+
+  // 全向自由拖拽移动（采用标准 PointerCapture API，彻底杜绝吸附脱离不了的现象）
+  let isDragging = false;
+  let startX = 0;
+  let startY = 0;
+  let startLeft = 0;
+  let startTop = 0;
+
+  header.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.tc-close-btn')) return;
+    isDragging = true;
+    startX = e.clientX;
+    startY = e.clientY;
+
+    const rect = container.getBoundingClientRect();
+    startLeft = rect.left;
+    startTop = rect.top;
+
+    container.style.right = 'auto';
+    container.style.left = `${startLeft}px`;
+    container.style.top = `${startTop}px`;
+
+    header.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+
+  header.addEventListener('pointermove', (e) => {
+    if (!isDragging) return;
+    const dx = e.clientX - startX;
+    const dy = e.clientY - startY;
+
+    let newLeft = startLeft + dx;
+    let newTop = startTop + dy;
+
+    const maxLeft = window.innerWidth - container.offsetWidth - 8;
+    const maxTop = window.innerHeight - 50;
+
+    if (newLeft < 8) newLeft = 8;
+    if (newLeft > maxLeft) newLeft = maxLeft;
+    if (newTop < 8) newTop = 8;
+    if (newTop > maxTop) newTop = maxTop;
+
+    container.style.left = `${newLeft}px`;
+    container.style.top = `${newTop}px`;
+  });
+
+  function stopDragging(e) {
+    if (isDragging) {
+      isDragging = false;
+      try {
+        if (header.hasPointerCapture(e.pointerId)) {
+          header.releasePointerCapture(e.pointerId);
+        }
+      } catch (err) {}
+      localStorage.setItem('tc_pos_left', container.style.left);
+      localStorage.setItem('tc_pos_top', container.style.top);
+    }
+  }
+
+  header.addEventListener('pointerup', stopDragging);
+  header.addEventListener('pointercancel', stopDragging);
+
+  // 恢复上次拖拽摆放的位置
+  const savedLeft = localStorage.getItem('tc_pos_left');
+  const savedTop = localStorage.getItem('tc_pos_top');
+  if (savedLeft && savedTop) {
+    container.style.right = 'auto';
+    container.style.left = savedLeft;
+    container.style.top = savedTop;
+  }
+
+  // 读取用户自定义的章节前缀/单位与副标题开关
+  function applyChapterUnit(unit) {
+    chapterUnit = unit === undefined ? '集' : unit;
+  }
+
+  function applyChapterPrefix(prefix) {
+    chapterPrefix = prefix === undefined ? '第' : prefix;
+  }
+
+  function applyKeepSubtitle(value) {
+    keepSubtitle = value === true;
+  }
+
+  chrome.storage.sync.get(['chapterPrefix', 'chapterUnit', 'keepSubtitle'], (res) => {
+    applyChapterPrefix(res.chapterPrefix);
+    applyChapterUnit(res.chapterUnit);
+    applyKeepSubtitle(res.keepSubtitle);
+  });
+
+  // 监听来自扩展存储的状态变化（如 Popup 里的全局开关）
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'sync' && changes.floatingEnabled) {
+      if (changes.floatingEnabled.newValue === false) {
+        container.classList.add('hidden');
+      } else {
+        container.classList.remove('hidden');
+      }
+    }
+    if (area === 'sync' && changes.chapterUnit) {
+      applyChapterUnit(changes.chapterUnit.newValue);
+    }
+    if (area === 'sync' && changes.chapterPrefix) {
+      applyChapterPrefix(changes.chapterPrefix.newValue);
+    }
+    if (area === 'sync' && changes.keepSubtitle) {
+      applyKeepSubtitle(changes.keepSubtitle.newValue);
+    }
+  });
+
+  // ===== 目标路由判定 =====
+  // gstudios 是 Nuxt 单页应用（history 路由），站内跳转不会重新加载文档，
+  // 因此内容脚本需整站常驻，在切到 /editor 时再动态显示胶囊。
+  function isTargetRoute() {
+    if (location.hostname === 'www.gstudios.com.cn') {
+      return location.pathname === '/editor' || location.pathname.startsWith('/editor/');
+    }
+    if (location.hostname === 'personal.wuheaowu.top') {
+      return location.pathname === '/books/chapter/detail'
+        || location.pathname.startsWith('/books/chapter/detail/');
+    }
+    return true;
+  }
+
+  function applyRouteVisibility() {
+    container.classList.toggle('route-off', !isTargetRoute());
+  }
+
+  applyRouteVisibility();
+
+  // 内容脚本运行在隔离世界，给 history.pushState 打补丁看不到页面自身的调用，
+  // 因此用轮询 + popstate 感知路由变化。
+  let lastPath = location.pathname;
+  setInterval(() => {
+    if (location.pathname !== lastPath) {
+      lastPath = location.pathname;
+      applyRouteVisibility();
+    }
+  }, 300);
+
+  window.addEventListener('popstate', applyRouteVisibility);
+})();

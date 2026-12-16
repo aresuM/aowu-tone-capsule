@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>语气胶囊设置</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    body {
+      width: 320px;
+      padding: 16px;
+      background: #f8fafc;
+      color: #0f172a;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .title-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .title-icon {
+      font-size: 20px;
+    }
+    .title-text {
+      font-size: 15px;
+      font-weight: 700;
+      color: #1e293b;
+    }
+    .switch-container {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: #ffffff;
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid #e2e8f0;
+      margin-bottom: 14px;
+      justify-content: space-between;
+    }
+    .switch-label {
+      font-size: 13px;
+      font-weight: 500;
+      color: #334155;
+    }
+
+    /* 苹果风格 Switch */
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 44px;
+      height: 24px;
+    }
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+    .slider {
+      position: absolute;
+      cursor: pointer;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background-color: #cbd5e1;
+      transition: 0.25s;
+      border-radius: 24px;
+    }
+    .slider:before {
+      position: absolute;
+      content: "";
+      height: 18px;
+      width: 18px;
+      left: 3px;
+      bottom: 3px;
+      background-color: white;
+      transition: 0.25s;
+      border-radius: 50%;
+      box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+    }
+    input:checked + .slider {
+      background-color: #4f46e5;
+    }
+    input:checked + .slider:before {
+      transform: translateX(20px);
+    }
+
+    .section-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: #64748b;
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .list {
+      max-height: 220px;
+      overflow-y: auto;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .list::-webkit-scrollbar {
+      width: 4px;
+    }
+    .list::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 4px;
+    }
+    .item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      transition: background 0.15s;
+      cursor: pointer;
+    }
+    .item:hover {
+      background: #f1f5f9;
+    }
+    .item-label {
+      font-weight: 600;
+      color: #334155;
+      background: #e0e7ff;
+      color: #4338ca;
+      padding: 2px 8px;
+      border-radius: 9999px;
+      font-size: 11px;
+    }
+    .item-val {
+      font-family: monospace;
+      color: #64748b;
+    }
+
+    .footer {
+      margin-top: 12px;
+      text-align: center;
+      font-size: 11px;
+      color: #94a3b8;
+    }
+
+    .unit-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+    }
+    .unit-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: #334155;
+      margin-bottom: 4px;
+    }
+    .unit-input-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .unit-input {
+      flex: 1;
+      min-width: 0;
+      padding: 7px 10px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #0f172a;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      outline: none;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+    .unit-input:focus {
+      border-color: #6366f1;
+      box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
+    }
+    .unit-input-row {
+      display: flex;
+      gap: 10px;
+    }
+    .unit-field {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .unit-field-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: #64748b;
+    }
+
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid #f1f5f9;
+      cursor: pointer;
+      user-select: none;
+    }
+    .checkbox-row input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      accent-color: #4f46e5;
+      cursor: pointer;
+      flex: none;
+    }
+    .checkbox-label {
+      font-size: 13px;
+      font-weight: 500;
+      color: #334155;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title-group">
+      <span class="title-icon">🎙️</span>
+      <span class="title-text">语气胶囊</span>
+    </div>
+  </div>
+
+  <div class="switch-container">
+    <span class="switch-label">网页悬浮胶囊栏</span>
+    <label class="switch">
+      <input type="checkbox" id="floatingToggle" checked>
+      <span class="slider"></span>
+    </label>
+  </div>
+
+  <div class="unit-card">
+    <div class="unit-title">章节格式</div>
+    <div class="unit-input-row">
+      <label class="unit-field">
+        <span class="unit-field-label">前缀</span>
+        <input type="text" id="chapterPrefix" class="unit-input" maxlength="4" placeholder="第" value="第" autocomplete="off">
+      </label>
+      <label class="unit-field">
+        <span class="unit-field-label">单位</span>
+        <input type="text" id="chapterUnit" class="unit-input" maxlength="4" placeholder="集" value="集" autocomplete="off">
+      </label>
+    </div>
+    <label class="checkbox-row">
+      <input type="checkbox" id="keepSubtitle">
+      <span class="checkbox-label">保留副标题</span>
+    </label>
+  </div>
+
+  <div class="section-title">
+    <span>已配置胶囊标签 (共19个)</span>
+    <span>点击条目可快速复制</span>
+  </div>
+
+  <div class="list" id="itemsList"></div>
+
+  <div class="footer">
+    💡 提示：在网页输入框点右键也可快速插入
+  </div>
+
+  <script src="tone-items.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "语气胶囊 (Tone Capsule)",
+  "version": "1.0.4",
+  "description": "点击中文胶囊或右键菜单，一键在网页输入框光标处插入拟声与语气控制标签（如 laughs, pant 等）。",
+  "permissions": [
+    "contextMenus",
+    "storage",
+    "activeTab",
+    "scripting"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://workshop.wuheaowu.top/*",
+        "https://personal.wuheaowu.top/*",
+        "https://www.gstudios.com.cn/*"
+      ],
+      "js": [
+        "tone-items.js",
+        "content.js"
+      ],
+      "run_at": "document_end"
+    }
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}
