@@ -592,12 +592,25 @@
           }
           if (!head || next === head.content) { skip++; continue; }
 
+          // upsert 严格对齐网站原生请求的字段白名单（多带字段会被 70000 校验拒绝）
+          const upsert = {
+            id: head.id,
+            roleId: head.roleId,
+            dialogueType: head.dialogueType,
+            content: next,
+            performNote: typeof head.performNote === 'string' ? head.performNote : '',
+            environmentEffect: head.environmentEffect || 'NONE',
+            reference: head.reference === true,
+            referenceRanges: Array.isArray(head.referenceRanges) ? head.referenceRanges : [],
+            silenceIntervalSeconds: typeof head.silenceIntervalSeconds === 'number' ? head.silenceIntervalSeconds : 0.5,
+            gainDb: head.gainDb === undefined ? null : head.gainDb
+          };
           const body = {
             requestId: 'save-' + Math.random().toString(36).slice(2, 12),
             chapters: [{
               chapterId: c.id,
               editRevision: edData.editRevision,
-              upserts: [Object.assign({}, head, { content: next })],
+              upserts: [upsert],
               deletedDialogueIds: [],
               orderedDialogueIds: dialogues.map((x) => x.id)
             }]
