@@ -456,6 +456,140 @@
       : `已改为 ${label}`);
   }
 
+  // ===== 批量标题：勾选章节列表行后，不进章节直接转换首条旁白标题 =====
+  // 依赖 workshop 站已确认的接口形态（2026-12 探测）：
+  //   GET  /workshop/scripts/{sid}/chapters/list?size=N        → { success, data: [{ id, chapterNumber, chapterTitle }] }
+  //   GET  /workshop/scripts/{sid}/chapters/{cid}/editor       → { success, data: { editRevision, dialogues: [...] } }
+  //   POST /workshop/scripts/{sid}/editor/saves                → 需 editRevision + upserts(完整台词对象) + orderedDialogueIds
+  // 章节标题 = 章节内第一条内容为「第X章 …」的台词（探测中为 dialogueType=ASIDE, sortOrder=1）。
+
+  function getScriptId() {
+    const m = location.pathname.match(/\/workshop\/scripts\/([0-9a-f]+)/);
+    return m ? m[1] : null;
+  }
+
+  async function apiJson(url, options) {
+    const res = await fetch(url, Object.assign({ credentials: 'include' }, options || {}));
+    return res.json();
+  }
+
+  // 收集章节列表表格（Element Plus el-table）中勾选行的标题文本
+  function collectCheckedRowTitles() {
+    const titles = [];
+    document.querySelectorAll('tr.el-table__row input[type="checkbox"]:checked').forEach((cb) => {
+      const row = cb.closest('tr.el-table__row');
+      if (!row) return;
+      const el = row.querySelector('.chapter-title-text');
+      const t = (el ? el.textContent : row.textContent || '').trim();
+      if (t) titles.push(t);
+    });
+    return [...new Set(titles)];
+  }
+
+  // 拉取全部章节（data 兼容数组或 {list/records/rows} 分页对象）
+  async function fetchAllChapters(scriptId) {
+    const j = await apiJson(`/workshop/scripts/${scriptId}/chapters/list?size=1000`);
+    if (!j || !j.success) throw new Error((j && j.message) || '接口返回失败');
+    const data = j.data;
+    return Array.isArray(data) ? data : (data && (data.list || data.records || data.rows)) || [];
+  }
+
+  // 标题文本转换：仅当「第X章」位于文本开头才处理，复用既有匹配/替换逻辑
+  function convertTitleText(text) {
+    const markers = collectChapterMarkers(text);
+    if (!markers.length) return null;
+    const lead = text.length - text.replace(/^\s+/, '').length;
+    const hit = markers.find((mk) => mk.start === lead && text[mk.start] === '第');
+    if (!hit) return null;
+    const plan = planChapterReplace(text, hit, markers);
+    return plan.text;
+  }
+
+  async function batchConvertTitles() {
+    const scriptId = getScriptId();
+    if (!scriptId) {
+      showToast('批量标题仅在 workshop 站可用', 'warning');
+      return;
+    }
+
+    const rowTitles = collectCheckedRowTitles();
+    if (!rowTitles.length) {
+      showToast('请先在章节列表中勾选要修改的章节', 'warning');
+      return;
+    }
+
+    showToast(`正在处理 ${rowTitles.length} 个章节…`);
+
+    let chapters;
+    try {
+      chapters = await fetchAllChapters(scriptId);
+    } catch (err) {
+      showToast('章节列表获取失败: ' + err.message);
+      return;
+    }
+
+    const byTitle = new Map();
+    chapters.forEach((c) => {
+      if (c && c.chapterTitle) byTitle.set(String(c.chapterTitle).trim(), c);
+    });
+
+    const targets = [];
+    let unmatched = 0;
+    for (const t of rowTitles) {
+      const c = byTitle.get(t);
+      if (c) targets.push(c); else unmatched++;
+    }
+    if (!targets.length) {
+      showToast('勾选行与章节列表不匹配，请刷新页面后重试');
+      return;
+    }
+
+    let ok = 0, skip = 0, fail = 0;
+    for (const c of targets) {
+      try {
+        const ed = await apiJson(`/workshop/scripts/${scriptId}/chapters/${c.id}/editor`);
+        if (!ed || !ed.success || !ed.data) { fail++; continue; }
+        const edData = ed.data;
+        const dialogues = (edData.dialogues || []).slice()
+          .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+
+        // 找到内容为「第X章 …」开头的标题台词
+        let head = null, next = null;
+        for (const d of dialogues) {
+          if (!d || typeof d.content !== 'string') continue;
+          const converted = convertTitleText(d.content);
+          if (converted) { head = d; next = converted; break; }
+        }
+        if (!head || next === head.content) { skip++; continue; }
+
+        const body = {
+          requestId: 'save-' + Math.random().toString(36).slice(2, 12),
+          chapters: [{
+            chapterId: c.id,
+            editRevision: edData.editRevision,
+            upserts: [Object.assign({}, head, { content: next })],
+            deletedDialogueIds: [],
+            orderedDialogueIds: dialogues.map((x) => x.id)
+          }]
+        };
+        const sv = await apiJson(`/workshop/scripts/${scriptId}/editor/saves`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        if (sv && sv.success) ok++; else fail++;
+      } catch (err) {
+        fail++;
+      }
+    }
+
+    const parts = [`成功 ${ok}`];
+    if (skip) parts.push(`跳过 ${skip}`);
+    if (fail) parts.push(`失败 ${fail}`);
+    if (unmatched) parts.push(`未匹配 ${unmatched}`);
+    showToast(parts.join(' / ') + (ok ? '，刷新页面可见' : ''));
+  }
+
   // 创建宿主节点
   const host = document.createElement('div');
   host.id = 'tone-capsule-extension-root';
@@ -666,6 +800,22 @@
       background: #a7f3d0;
     }
 
+    /* 批量标题按钮（蓝色变体） */
+    .tc-batch-btn {
+      background: #eff6ff;
+      color: #1d4ed8;
+      border-color: #bfdbfe;
+    }
+    .tc-batch-btn:hover {
+      background: #dbeafe;
+      border-color: #93c5fd;
+      box-shadow: 0 2px 5px rgba(29, 78, 216, 0.18);
+    }
+    .tc-batch-btn:active {
+      transform: scale(0.94);
+      background: #bfdbfe;
+    }
+
     /* 快捷提示 Toast */
     .tc-toast {
       position: absolute;
@@ -739,6 +889,22 @@
   });
 
   chapterWrap.appendChild(chapterBtn);
+
+  const batchBtn = document.createElement('div');
+  batchBtn.className = 'tc-chapter-btn tc-batch-btn';
+  batchBtn.innerHTML = `<span>⚡</span><span>批量标题</span>`;
+  batchBtn.title = '在章节列表勾选章节后点击：不进章节直接批量把「第X章 xxx」转为设定格式';
+  batchBtn.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  batchBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    batchConvertTitles();
+  });
+  chapterWrap.appendChild(batchBtn);
+
   body.appendChild(chapterWrap);
 
   const grid = document.createElement('div');
@@ -996,6 +1162,60 @@
       applyKeepSubtitle(changes.keepSubtitle.newValue);
     }
   });
+
+  // ===== Shift 范围多选：章节列表表格（Element Plus el-table） =====
+  // 记录上次点击行的勾选框；Shift+点击时把两行区间内所有行补齐为本次点击后的状态。
+  // 全部走 input 元素原生 .click()，Element Plus/Vue 状态正常同步；表头全选框不参与。
+  (function setupShiftMultiSelect() {
+    const ROW_SEL = 'tr.el-table__row';
+    let lastInput = null;
+
+    // Shift+按下时阻止拖选文本（不影响 click 触发）
+    document.addEventListener('mousedown', (e) => {
+      if (!e.shiftKey) return;
+      const label = e.target.closest && e.target.closest('label.el-checkbox');
+      if (label && label.closest(ROW_SEL)) e.preventDefault();
+    }, true);
+
+    document.addEventListener('click', (e) => {
+      const label = e.target.closest && e.target.closest('label.el-checkbox');
+      if (!label) return;
+      const row = label.closest(ROW_SEL);
+      const input = row ? row.querySelector('input[type="checkbox"]') : null;
+      if (!row || !input) return;
+
+      if (!e.shiftKey || !lastInput || !lastInput.isConnected) {
+        lastInput = input;
+        return;
+      }
+
+      const lastRow = lastInput.closest(ROW_SEL);
+      const tbody = row.parentElement;
+      const rows = tbody ? Array.from(tbody.querySelectorAll(':scope > ' + ROW_SEL)) : [];
+      const a = rows.indexOf(lastRow);
+      const b = rows.indexOf(row);
+      lastInput = input;
+      if (a === -1 || b === -1 || a === b) return;
+
+      // 本次点击行由原生切换完成，目标状态 = 其切换后的状态
+      const targetState = !input.checked;
+      let changed = 0;
+      for (let i = Math.min(a, b); i <= Math.max(a, b); i++) {
+        if (rows[i] === row) continue;
+        const cb = rows[i].querySelector('input[type="checkbox"]');
+        if (cb && cb.checked !== targetState) {
+          cb.click();
+          changed++;
+        }
+      }
+
+      if (window.getSelection) {
+        const s = window.getSelection();
+        if (s) s.removeAllRanges();
+      }
+      showToast(`已${targetState ? '选' : '取消'}区间 ${Math.abs(b - a) + 1} 行`);
+    }, true);
+  })();
 
   // ===== 目标路由判定 =====
   // gstudios 是 Nuxt 单页应用（history 路由），站内跳转不会重新加载文档，
