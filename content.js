@@ -1447,7 +1447,9 @@
     }
     if (location.hostname === 'personal.wuheaowu.top') {
       return location.pathname === '/books/chapter/detail'
-        || location.pathname.startsWith('/books/chapter/detail/');
+        || location.pathname.startsWith('/books/chapter/detail/')
+        || location.pathname === '/books/audit/detail'
+        || location.pathname.startsWith('/books/audit/detail/');
     }
     return true;
   }
