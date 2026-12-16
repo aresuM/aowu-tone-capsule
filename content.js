@@ -1446,10 +1446,10 @@
       return location.pathname === '/editor' || location.pathname.startsWith('/editor/');
     }
     if (location.hostname === 'personal.wuheaowu.top') {
-      return location.pathname === '/books/chapter/detail'
-        || location.pathname.startsWith('/books/chapter/detail/')
-        || location.pathname === '/books/audit/detail'
-        || location.pathname.startsWith('/books/audit/detail/');
+      const p = location.pathname;
+      return p === '/books/chapter/detail' || p.startsWith('/books/chapter/detail/')
+        || p === '/books/audit/detail' || p.startsWith('/books/audit/detail/')
+        || p === '/books/audit/chapter-list' || p.startsWith('/books/audit/chapter-list/');
     }
     return true;
   }
