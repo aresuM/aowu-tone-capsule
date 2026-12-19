@@ -645,6 +645,30 @@
     }
   }
 
+  // ===== 按钮状态反馈：执行进度/结果直接显示在按钮上，配合 toast 双通道 =====
+  const SUBMIT_IDLE_HTML = '<span>📨</span><span>提交工单</span>';
+  const AUDIT_IDLE_HTML = '<span>✅</span><span>提交审听</span>';
+  const btnRevertTimers = {};
+
+  function btnBusy(btn, text) {
+    btn.innerHTML = '⏳ ' + text;
+    btn.classList.add('tc-btn-running');
+    clearTimeout(btnRevertTimers[btn.id]);
+  }
+
+  function btnDone(btn, idleHtml, text) {
+    btn.innerHTML = text;
+    btn.classList.remove('tc-btn-running');
+    clearTimeout(btnRevertTimers[btn.id]);
+    btnRevertTimers[btn.id] = setTimeout(() => { btn.innerHTML = idleHtml; }, 6000);
+  }
+
+  function btnReset(btn, idleHtml) {
+    btn.classList.remove('tc-btn-running');
+    clearTimeout(btnRevertTimers[btn.id]);
+    btn.innerHTML = idleHtml;
+  }
+
   // ===== 一键提交工单：扫描全剧本待提交章节，逐章 POST ticket-editor/close-all =====
   // 接口（2026-12 探测）：
   //   GET  /workshop/scripts/{sid}/tickets?pageNo=&pageSize=50 → 每章一条：
@@ -656,15 +680,18 @@
   async function batchSubmitTickets() {
     if (ticketBusy) return;
     ticketBusy = true;
+    btnBusy(submitBtn, '扫描中…');
     try {
       const scriptId = getScriptId();
       console.log('[语气胶囊] 提交工单: scriptId=', scriptId);
       if (!scriptId) {
         showToast('提交工单仅在 workshop 站可用', 'warning');
+        btnReset(submitBtn, SUBMIT_IDLE_HTML);
         return;
       }
       if (!getAuthToken()) {
         showToast('未捕获到登录令牌，请刷新页面后再试', 'warning');
+        btnReset(submitBtn, SUBMIT_IDLE_HTML);
         return;
       }
 
@@ -681,10 +708,12 @@
         } catch (err) {
           console.error('[语气胶囊] 工单列表获取失败:', err);
           showToast('工单列表获取失败: ' + err.message);
+          btnDone(submitBtn, SUBMIT_IDLE_HTML, '⚠️ 获取失败');
           return;
         }
         if (!j || !j.success) {
           showToast('工单列表获取失败: ' + ((j && j.message) || '接口返回失败'));
+          btnDone(submitBtn, SUBMIT_IDLE_HTML, '⚠️ 获取失败');
           return;
         }
         const recs = (j.data && j.data.records) || [];
@@ -699,6 +728,7 @@
 
       if (!pending.length) {
         showToast('没有待提交的工单', 3000);
+        btnDone(submitBtn, SUBMIT_IDLE_HTML, '✅ 无待交');
         return;
       }
 
@@ -720,11 +750,13 @@
           fail++;
         }
         done++;
+        btnBusy(submitBtn, `${done}/${pending.length}`);
         showToast(`提交工单 ${done}/${pending.length}（成功 ${ok}，关闭工单 ${closed}）`, 1500);
       }
 
       showToast(`提交完成：章节 成功 ${ok}${fail ? ' / 失败 ' + fail : ''}，共关闭工单 ${closed} 条`, 6000);
       console.log('[语气胶囊] 提交工单完成:', `成功章节 ${ok}, 失败 ${fail}, 关闭工单 ${closed}`);
+      btnDone(submitBtn, SUBMIT_IDLE_HTML, fail ? `⚠️ 成功${ok}/败${fail}` : `✅ 关闭${closed}单`);
     } finally {
       ticketBusy = false;
     }
@@ -745,15 +777,18 @@
   async function batchSubmitAudits() {
     if (auditBusy) return;
     auditBusy = true;
+    btnBusy(auditBtn, '扫描中…');
     try {
       const taskAuditId = getTaskAuditId();
       console.log('[语气胶囊] 提交审听: taskAuditId=', taskAuditId);
       if (!taskAuditId) {
         showToast('提交审听请在审听任务页面使用', 'warning');
+        btnReset(auditBtn, AUDIT_IDLE_HTML);
         return;
       }
       if (!getAuthToken()) {
         showToast('未捕获到登录令牌，请刷新页面后再试', 'warning');
+        btnReset(auditBtn, AUDIT_IDLE_HTML);
         return;
       }
 
@@ -765,10 +800,12 @@
       } catch (err) {
         console.error('[语气胶囊] 审听清单获取失败:', err);
         showToast('审听清单获取失败: ' + err.message);
+        btnDone(auditBtn, AUDIT_IDLE_HTML, '⚠️ 获取失败');
         return;
       }
       if (!j || !j.success) {
         showToast('审听清单获取失败: ' + ((j && j.message) || '接口返回失败'));
+        btnDone(auditBtn, AUDIT_IDLE_HTML, '⚠️ 获取失败');
         return;
       }
       const recs = (j.data && j.data.records) || [];
@@ -778,6 +815,7 @@
 
       if (!pending.length) {
         showToast('没有待提交的审听章节', 3000);
+        btnDone(auditBtn, AUDIT_IDLE_HTML, '✅ 无待交');
         return;
       }
 
@@ -797,11 +835,13 @@
           fail++;
         }
         done++;
+        btnBusy(auditBtn, `${done}/${pending.length}`);
         showToast(`提交审听 ${done}/${pending.length}（成功 ${ok} 失败 ${fail}）`, 1500);
       }
 
       showToast(`审听提交完成：成功 ${ok}${fail ? ' / 失败 ' + fail : ''}（共 ${pending.length} 章）`, 6000);
       console.log('[语气胶囊] 提交审听完成:', `成功 ${ok}, 失败 ${fail}, 共 ${pending.length}`);
+      btnDone(auditBtn, AUDIT_IDLE_HTML, fail ? `⚠️ 成功${ok}/败${fail}` : `✔ 提交${ok}章`);
     } finally {
       auditBusy = false;
     }
@@ -1064,6 +1104,12 @@
     .tc-audit-btn:active {
       transform: scale(0.94);
       background: #bae6fd;
+    }
+
+    /* 按钮执行中状态：禁止重复点击并降低透明度 */
+    .tc-btn-running {
+      pointer-events: none;
+      opacity: 0.75;
     }
 
     /* 快捷提示 Toast */
