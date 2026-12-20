@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "语气胶囊 (Tone Capsule)",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "description": "点击中文胶囊或右键菜单，一键在网页输入框光标处插入拟声与语气控制标签（如 laughs, pant 等）。",
   "permissions": [
     "contextMenus",

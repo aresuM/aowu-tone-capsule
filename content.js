@@ -521,11 +521,13 @@
   async function batchConvertTitles() {
     if (batchBusy) return;
     batchBusy = true;
+    btnBusy(batchBtn, '扫描中…');
     try {
       const scriptId = getScriptId();
       console.log('[语气胶囊] 批量标题: scriptId=', scriptId);
       if (!scriptId) {
         showToast('批量标题仅在 workshop 站可用', 'warning');
+        btnReset(batchBtn, BATCH_IDLE_HTML);
         return;
       }
 
@@ -533,6 +535,7 @@
       console.log('[语气胶囊] 批量标题: 勾选行数=', rowTitles.length, rowTitles.slice(0, 3));
       if (!rowTitles.length) {
         showToast('请先在章节列表中勾选要修改的章节', 'warning');
+        btnReset(batchBtn, BATCH_IDLE_HTML);
         return;
       }
 
@@ -540,6 +543,7 @@
 
       if (!getAuthToken()) {
         showToast('未捕获到登录令牌，请刷新页面后再试', 'warning');
+        btnReset(batchBtn, BATCH_IDLE_HTML);
         return;
       }
 
@@ -549,6 +553,7 @@
       } catch (err) {
         console.error('[语气胶囊] 章节列表获取失败:', err);
         showToast('章节列表获取失败: ' + err.message);
+        btnDone(batchBtn, BATCH_IDLE_HTML, '⚠️ 获取失败');
         return;
       }
       console.log('[语气胶囊] 批量标题: 章节列表条数=', chapters.length);
@@ -567,6 +572,7 @@
       console.log('[语气胶囊] 批量标题: 匹配到=', targets.length, '未匹配=', unmatched);
       if (!targets.length) {
         showToast('勾选行与章节列表不匹配，请刷新页面后重试');
+        btnDone(batchBtn, BATCH_IDLE_HTML, '⚠️ 未匹配');
         return;
       }
 
@@ -584,9 +590,10 @@
             .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
 
           // 找到内容为「第X章 …」开头的标题台词
+          // 限定 dialogueType=ASIDE（章节标题行固定为旁白类型），对白正文即使以「第X章」开头也不会被改
           let head = null, next = null;
           for (const d of dialogues) {
-            if (!d || typeof d.content !== 'string') continue;
+            if (!d || typeof d.content !== 'string' || d.dialogueType !== 'ASIDE') continue;
             const converted = convertTitleText(d.content);
             if (converted) { head = d; next = converted; break; }
           }
@@ -631,6 +638,7 @@
           fail++;
         }
         done++;
+        btnBusy(batchBtn, `${done}/${targets.length}`);
         showToast(`批量标题 ${done}/${targets.length}（成功 ${ok} 失败 ${fail}）`, 1500);
       }
 
@@ -640,6 +648,7 @@
       if (unmatched) parts.push(`未匹配 ${unmatched}`);
       showToast(parts.join(' / ') + (ok ? '，刷新页面可见' : ''), 6000);
       console.log('[语气胶囊] 批量标题完成:', parts.join(' / '));
+      btnDone(batchBtn, BATCH_IDLE_HTML, fail ? `⚠️ 成功${ok}/败${fail}` : `✔ 改${ok}章`);
     } finally {
       batchBusy = false;
     }
@@ -648,6 +657,7 @@
   // ===== 按钮状态反馈：执行进度/结果直接显示在按钮上，配合 toast 双通道 =====
   const SUBMIT_IDLE_HTML = '<span>📨</span><span>提交工单</span>';
   const AUDIT_IDLE_HTML = '<span>✅</span><span>提交审听</span>';
+  const BATCH_IDLE_HTML = '<span>⚡</span><span>批量标题</span>';
   const btnRevertTimers = {};
 
   function btnBusy(btn, text) {
