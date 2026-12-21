@@ -592,7 +592,7 @@
           // 标题台词只认「该章第一条台词」：章节标题固定为第一条 ASIDE 旁白（sortOrder=1）。
           // 后续任何台词（含旁白正文）即使整句以「第X章」开头也永不参与识别，杜绝误改。
           let head = null, next = null;
-          const first = sorted[0];
+          const first = dialogues[0];
           if (first && typeof first.content === 'string' && first.dialogueType === 'ASIDE') {
             const converted = convertTitleText(first.content);
             if (converted) { head = first; next = converted; }
