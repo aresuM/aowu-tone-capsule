@@ -857,6 +857,164 @@
     }
   }
 
+  // ===== 拼音转换：选中编辑器文字 → 替换为 (xing2) 标签，多音字弹出候选 =====
+  // 依赖 pinyin-pro.umd.js（MAIN? 否：隔离世界 content script，全局变量 pinyinPro）
+  const PY_CJK = /[\u4e00-\u9fa5]/;
+  let pinyinPending = null;
+
+  function hasPinyinLib() {
+    return typeof pinyinPro !== 'undefined' && pinyinPro && typeof pinyinPro.pinyin === 'function';
+  }
+
+  // 获取当前编辑器里的选区：input/textarea 或 contenteditable
+  function getSelectionInfo() {
+    const el = document.activeElement;
+    if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')
+      && typeof el.selectionStart === 'number' && el.selectionEnd > el.selectionStart) {
+      return { el, text: el.value.slice(el.selectionStart, el.selectionEnd) };
+    }
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && !sel.getRangeAt(0).collapsed) {
+      const range = sel.getRangeAt(0);
+      let root = range.commonAncestorContainer;
+      if (root.nodeType === Node.TEXT_NODE) root = root.parentElement;
+      const editable = root && (root.isContentEditable || (root.closest && root.closest('[contenteditable="true"]')));
+      if (editable) {
+        return { range: range.cloneRange(), el2: editable, text: sel.toString() };
+      }
+    }
+    return null;
+  }
+
+  // 恢复选区并以受控组件兼容方式替换为 text
+  function replaceSelectionText(info, text) {
+    if (info.el) {
+      const el = info.el;
+      el.focus({ preventScroll: true });
+      let ok = false;
+      try { el.setSelectionRange(info.start, info.end); } catch (e) {}
+      try { ok = document.execCommand('insertText', false, text); } catch (e) { ok = false; }
+      if (!ok) {
+        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value');
+        const next = el.value.slice(0, info.start) + text + el.value.slice(info.end);
+        if (setter && setter.set) setter.set.call(el, next); else el.value = next;
+        try { el.setSelectionRange(info.start + text.length, info.start + text.length); } catch (e) {}
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return true;
+    }
+    if (info.range) {
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(info.range);
+      let ok = false;
+      try { ok = document.execCommand('insertText', false, text); } catch (e) { ok = false; }
+      if (!ok) {
+        info.range.deleteContents();
+        info.range.insertNode(document.createTextNode(text));
+        if (info.el2) {
+          info.el2.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function hidePinyinPicker() {
+    pinyinPicker.classList.remove('show');
+    pinyinPending = null;
+  }
+
+  function doInsertPinyin(p) {
+    const info = pinyinPending;
+    pinyinPicker.classList.remove('show');
+    if (!info) return;
+    if (replaceSelectionText(info, `(${p})`)) {
+      showToast(`已插入 (${p})`, 2000);
+    } else {
+      showToast('插入失败：请重新选中文字后再试', 2500);
+    }
+    pinyinPending = null;
+  }
+
+  function showPinyinPicker(charText, candidates) {
+    pinyinPicker.innerHTML = '';
+    const title = document.createElement('div');
+    title.className = 'tc-pinyin-title';
+    title.textContent = `「${charText}」多音字，选择读音：`;
+    pinyinPicker.appendChild(title);
+    candidates.forEach((c) => {
+      const pill = document.createElement('div');
+      pill.className = 'tc-pill';
+      pill.textContent = c;
+      pill.title = `插入 (${c})`;
+      pill.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+      pill.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); doInsertPinyin(c); });
+      pinyinPicker.appendChild(pill);
+    });
+    const cancel = document.createElement('div');
+    cancel.className = 'tc-pill';
+    cancel.textContent = '取消';
+    cancel.style.color = '#94a3b8';
+    cancel.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+    cancel.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); hidePinyinPicker(); });
+    pinyinPicker.appendChild(cancel);
+    pinyinPicker.classList.add('show');
+  }
+
+  function handlePinyinClick() {
+    const info = getSelectionInfo();
+    const text = info ? (info.text || '').trim() : '';
+    if (!info || !text) {
+      showToast('请先在编辑器中选中要标注拼音的文字', 2500);
+      return;
+    }
+    if (!hasPinyinLib()) {
+      showToast('拼音数据未加载，请重新加载扩展', 2500);
+      return;
+    }
+    if (!PY_CJK.test(text)) {
+      showToast('未选中汉字', 2500);
+      return;
+    }
+
+    pinyinPending = { info };
+
+    if (text.length === 1) {
+      let candidates = [];
+      try {
+        candidates = pinyinPro.pinyin(text, { toneType: 'num', type: 'array', multiple: true }) || [];
+      } catch (err) { candidates = []; }
+      candidates = [...new Set(candidates)].filter(Boolean);
+      if (!candidates.length) {
+        showToast('未找到该字读音', 2500);
+        hidePinyinPicker();
+        return;
+      }
+      if (candidates.length === 1) {
+        doInsertPinyin(candidates[0]);
+      } else {
+        showPinyinPicker(text, candidates);
+      }
+      return;
+    }
+
+    // 多字：整段转换（词组上下文自动消歧多音字）后作为一个标签插入
+    let p = '';
+    try {
+      p = pinyinPro.pinyin(text, { toneType: 'num', type: 'string' }).replace(/\s+/g, '');
+    } catch (err) { p = ''; }
+    if (!p) {
+      showToast('拼音转换失败', 2500);
+      hidePinyinPicker();
+      return;
+    }
+    doInsertPinyin(p);
+  }
+
   // 创建宿主节点
   const host = document.createElement('div');
   host.id = 'tone-capsule-extension-root';
@@ -1122,6 +1280,28 @@
       opacity: 0.75;
     }
 
+    /* 拼音多音字候选选择器 */
+    .tc-pinyin-picker {
+      display: none;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+      margin-bottom: 8px;
+      padding: 8px;
+      background: #fefce8;
+      border: 1px solid #fde68a;
+      border-radius: 10px;
+    }
+    .tc-pinyin-picker.show {
+      display: flex;
+    }
+    .tc-pinyin-title {
+      width: 100%;
+      font-size: 11px;
+      font-weight: 600;
+      color: #854d0e;
+    }
+
     /* 快捷提示 Toast */
     .tc-toast {
       position: absolute;
@@ -1174,6 +1354,11 @@
   // 胶囊列表容器
   const body = document.createElement('div');
   body.className = 'tc-body';
+
+  // 拼音多音字候选选择器（隐藏，选中多音字后显示）
+  const pinyinPicker = document.createElement('div');
+  pinyinPicker.className = 'tc-pinyin-picker';
+  body.appendChild(pinyinPicker);
 
   // 章节编号转换工具条（修改标题格式）
   const chapterWrap = document.createElement('div');
@@ -1247,6 +1432,23 @@
   });
   chapterWrap.appendChild(auditBtn);
 
+  const pinyinBtn = document.createElement('div');
+  pinyinBtn.className = 'tc-chapter-btn tc-batch-btn';
+  pinyinBtn.id = 'tc-pinyin-btn';
+  pinyinBtn.innerHTML = `<span>🔤</span><span>拼音</span>`;
+  pinyinBtn.title = '选中编辑器中的字词后点击：替换为 (xing2) 拼音标注，多音字会弹出候选';
+  pinyinBtn.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  pinyinBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    console.log('[语气胶囊] 拼音触发(按钮直连)');
+    handlePinyinClick();
+  });
+  chapterWrap.appendChild(pinyinBtn);
+
   // 兜底触发：挂在 window 捕获层。
   // 注意 Shadow DOM 重定向：事件到达 window/document 层时 e.target 已被
   // 重定向为宿主元素，必须用 composedPath()[0] 才能拿到面板内真实目标。
@@ -1273,6 +1475,13 @@
       e.stopPropagation();
       console.log('[语气胶囊] 提交审听触发(window捕获)');
       batchSubmitAudits();
+      return;
+    }
+    if (inner.closest('#tc-pinyin-btn')) {
+      e.preventDefault();
+      e.stopPropagation();
+      console.log('[语气胶囊] 拼音触发(window捕获)');
+      handlePinyinClick();
     }
   }, true);
 
