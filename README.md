@@ -1,6 +1,6 @@
 # 语气胶囊 (Tone Capsule)
 
-一个为有声书 / 有声漫剧制作流程打造的 Chrome 浏览器扩展（Manifest V3），针对奥屋 workshop / personal 与 gstudios 等剧本制作平台，把高频重复操作变成一键完成。
+一个为有声书 / 有声漫剧制作流程打造的 Chrome 浏览器扩展（Manifest V3），针对嗷呜 workshop / personal 与 gstudios 等剧本制作平台，把高频重复操作变成一键完成。
 
 > 非官方工具，仅供个人效率用途。接口调用均来自页面自身的公开行为，请在遵守平台服务条款的前提下使用。
 
