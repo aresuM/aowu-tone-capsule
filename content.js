@@ -871,20 +871,32 @@
   // 获取当前编辑器里的选区：input/textarea 或 contenteditable
   function getSelectionInfo() {
     const el = document.activeElement;
+    const sel = window.getSelection();
+    const dbg = {
+      active: el ? el.tagName + (el.isContentEditable ? '[可编辑]' : '') : 'null',
+      selCount: sel ? sel.rangeCount : 0,
+      collapsed: (sel && sel.rangeCount) ? sel.getRangeAt(0).collapsed : null,
+      selText: (sel && sel.rangeCount) ? sel.toString().slice(0, 20) : ''
+    };
     if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')
       && typeof el.selectionStart === 'number' && el.selectionEnd > el.selectionStart) {
+      console.log('[语气胶囊] 拼音选区: input/textarea 分支', JSON.stringify(dbg));
       return { el, text: el.value.slice(el.selectionStart, el.selectionEnd) };
     }
-    const sel = window.getSelection();
     if (sel && sel.rangeCount > 0 && !sel.getRangeAt(0).collapsed) {
       const range = sel.getRangeAt(0);
       let root = range.commonAncestorContainer;
       if (root.nodeType === Node.TEXT_NODE) root = root.parentElement;
-      const editable = root && (root.isContentEditable || (root.closest && root.closest('[contenteditable="true"]')));
+      const editable = root && (root.isContentEditable || (root.closest && root.closest('[contenteditable="true"],[contenteditable="plaintext-only"]')));
       if (editable) {
+        console.log('[语气胶囊] 拼音选区: contenteditable 分支', JSON.stringify(dbg));
         return { range: range.cloneRange(), el2: editable, text: sel.toString() };
       }
+      console.log('[语气胶囊] 拼音选区: 选中了但不在可编辑元素内', JSON.stringify(dbg),
+        'root=', root && root.tagName, 'rootCls=', root && (root.className || '').toString().slice(0, 80));
+      return null;
     }
+    console.log('[语气胶囊] 拼音选区: 未捕获到选区', JSON.stringify(dbg));
     return null;
   }
 
@@ -933,8 +945,13 @@
   function doInsertPinyin(p) {
     const info = pinyinPending;
     pinyinPicker.classList.remove('show');
-    if (!info) return;
-    if (replaceSelectionText(info, `(${p})`)) {
+    if (!info) {
+      console.log('[语气胶囊] 拼音插入: 无待处理选区');
+      return;
+    }
+    const ok = replaceSelectionText(info, `(${p})`);
+    console.log('[语气胶囊] 拼音插入:', ok ? '已执行' : '执行失败', `(${p})`);
+    if (ok) {
       showToast(`已插入 (${p})`, 2000);
     } else {
       showToast('插入失败：请重新选中文字后再试', 2500);
@@ -997,8 +1014,10 @@
         return;
       }
       if (candidates.length === 1) {
+        console.log('[语气胶囊] 拼音: 单读音直接插入', candidates[0]);
         doInsertPinyin(candidates[0]);
       } else {
+        console.log('[语气胶囊] 拼音: 多音字弹候选', candidates);
         showPinyinPicker(text, candidates);
       }
       return;
