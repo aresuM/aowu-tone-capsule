@@ -881,7 +881,7 @@
     if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')
       && typeof el.selectionStart === 'number' && el.selectionEnd > el.selectionStart) {
       console.log('[语气胶囊] 拼音选区: input/textarea 分支', JSON.stringify(dbg));
-      return { el, text: el.value.slice(el.selectionStart, el.selectionEnd) };
+      return { el, text: el.value.slice(el.selectionStart, el.selectionEnd), start: el.selectionStart, end: el.selectionEnd };
     }
     if (sel && sel.rangeCount > 0 && !sel.getRangeAt(0).collapsed) {
       const range = sel.getRangeAt(0);
