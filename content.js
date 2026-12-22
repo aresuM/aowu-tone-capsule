@@ -860,6 +860,8 @@
   // ===== 拼音转换：选中编辑器文字 → 替换为 (xing2) 标签，多音字弹出候选 =====
   // 依赖 pinyin-pro.umd.js（MAIN? 否：隔离世界 content script，全局变量 pinyinPro）
   const PY_CJK = /[\u4e00-\u9fa5]/;
+  // 平台轻声记作 5，pinyin-pro 记作 0（de0/le0），输出前统一转成 5
+  const pyTone5 = (s) => String(s).replace(/0$/, '5');
   let pinyinPending = null;
 
   function hasPinyinLib() {
@@ -988,7 +990,7 @@
       try {
         candidates = pinyinPro.pinyin(text, { toneType: 'num', type: 'array', multiple: true }) || [];
       } catch (err) { candidates = []; }
-      candidates = [...new Set(candidates)].filter(Boolean);
+      candidates = [...new Set(candidates)].filter(Boolean).map(pyTone5);
       if (!candidates.length) {
         showToast('未找到该字读音', 2500);
         hidePinyinPicker();
@@ -1005,7 +1007,8 @@
     // 多字：整段转换（词组上下文自动消歧多音字）后作为一个标签插入
     let p = '';
     try {
-      p = pinyinPro.pinyin(text, { toneType: 'num', type: 'string' }).replace(/\s+/g, '');
+      const arr = pinyinPro.pinyin(text, { toneType: 'num', type: 'array' }) || [];
+      p = arr.map(pyTone5).join('');
     } catch (err) { p = ''; }
     if (!p) {
       showToast('拼音转换失败', 2500);
