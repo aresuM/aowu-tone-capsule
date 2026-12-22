@@ -1000,7 +1000,7 @@
       return;
     }
 
-    pinyinPending = { info };
+    pinyinPending = info;
 
     if (text.length === 1) {
       let candidates = [];
