@@ -524,7 +524,6 @@
     btnBusy(batchBtn, '扫描中…');
     try {
       const scriptId = getScriptId();
-      console.log('[语气胶囊] 批量标题: scriptId=', scriptId);
       if (!scriptId) {
         showToast('批量标题仅在 workshop 站可用', 'warning');
         btnReset(batchBtn, BATCH_IDLE_HTML);
@@ -532,7 +531,6 @@
       }
 
       const rowTitles = collectCheckedRowTitles();
-      console.log('[语气胶囊] 批量标题: 勾选行数=', rowTitles.length, rowTitles.slice(0, 3));
       if (!rowTitles.length) {
         showToast('请先在章节列表中勾选要修改的章节', 'warning');
         btnReset(batchBtn, BATCH_IDLE_HTML);
@@ -556,7 +554,6 @@
         btnDone(batchBtn, BATCH_IDLE_HTML, '⚠️ 获取失败');
         return;
       }
-      console.log('[语气胶囊] 批量标题: 章节列表条数=', chapters.length);
 
       const byTitle = new Map();
       chapters.forEach((c) => {
@@ -569,7 +566,6 @@
         const c = byTitle.get(t);
         if (c) targets.push(c); else unmatched++;
       }
-      console.log('[语气胶囊] 批量标题: 匹配到=', targets.length, '未匹配=', unmatched);
       if (!targets.length) {
         showToast('勾选行与章节列表不匹配，请刷新页面后重试');
         btnDone(batchBtn, BATCH_IDLE_HTML, '⚠️ 未匹配');
@@ -647,7 +643,6 @@
       if (fail) parts.push(`失败 ${fail}`);
       if (unmatched) parts.push(`未匹配 ${unmatched}`);
       showToast(parts.join(' / ') + (ok ? '，刷新页面可见' : ''), 6000);
-      console.log('[语气胶囊] 批量标题完成:', parts.join(' / '));
       btnDone(batchBtn, BATCH_IDLE_HTML, fail ? `⚠️ 成功${ok}/败${fail}` : `✔ 改${ok}章`);
     } finally {
       batchBusy = false;
@@ -693,7 +688,6 @@
     btnBusy(submitBtn, '扫描中…');
     try {
       const scriptId = getScriptId();
-      console.log('[语气胶囊] 提交工单: scriptId=', scriptId);
       if (!scriptId) {
         showToast('提交工单仅在 workshop 站可用', 'warning');
         btnReset(submitBtn, SUBMIT_IDLE_HTML);
@@ -733,8 +727,6 @@
         if (recs.length < PAGE_SIZE) break;
         page++;
       }
-      console.log('[语气胶囊] 提交工单: 待提交章节数=', pending.length,
-        pending.length ? ('章节号: ' + pending.map((r) => r.chapterNumber).join(',')) : '');
 
       if (!pending.length) {
         showToast('没有待提交的工单', 3000);
@@ -765,7 +757,6 @@
       }
 
       showToast(`提交完成：章节 成功 ${ok}${fail ? ' / 失败 ' + fail : ''}，共关闭工单 ${closed} 条`, 6000);
-      console.log('[语气胶囊] 提交工单完成:', `成功章节 ${ok}, 失败 ${fail}, 关闭工单 ${closed}`);
       btnDone(submitBtn, SUBMIT_IDLE_HTML, fail ? `⚠️ 成功${ok}/败${fail}` : `✅ 关闭${closed}单`);
     } finally {
       ticketBusy = false;
@@ -790,7 +781,6 @@
     btnBusy(auditBtn, '扫描中…');
     try {
       const taskAuditId = getTaskAuditId();
-      console.log('[语气胶囊] 提交审听: taskAuditId=', taskAuditId);
       if (!taskAuditId) {
         showToast('提交审听请在审听任务页面使用', 'warning');
         btnReset(auditBtn, AUDIT_IDLE_HTML);
@@ -820,8 +810,6 @@
       }
       const recs = (j.data && j.data.records) || [];
       const pending = recs.filter((r) => r && r.id && r.listenAuditStatus === 'PENDING');
-      console.log('[语气胶囊] 提交审听: 总章节=', recs.length, '待提交=', pending.length,
-        pending.length ? ('章节号: ' + pending.map((r) => r.chapterNumber).join(',')) : '');
 
       if (!pending.length) {
         showToast('没有待提交的审听章节', 3000);
@@ -850,7 +838,6 @@
       }
 
       showToast(`审听提交完成：成功 ${ok}${fail ? ' / 失败 ' + fail : ''}（共 ${pending.length} 章）`, 6000);
-      console.log('[语气胶囊] 提交审听完成:', `成功 ${ok}, 失败 ${fail}, 共 ${pending.length}`);
       btnDone(auditBtn, AUDIT_IDLE_HTML, fail ? `⚠️ 成功${ok}/败${fail}` : `✔ 提交${ok}章`);
     } finally {
       auditBusy = false;
@@ -871,32 +858,21 @@
   // 获取当前编辑器里的选区：input/textarea 或 contenteditable
   function getSelectionInfo() {
     const el = document.activeElement;
-    const sel = window.getSelection();
-    const dbg = {
-      active: el ? el.tagName + (el.isContentEditable ? '[可编辑]' : '') : 'null',
-      selCount: sel ? sel.rangeCount : 0,
-      collapsed: (sel && sel.rangeCount) ? sel.getRangeAt(0).collapsed : null,
-      selText: (sel && sel.rangeCount) ? sel.toString().slice(0, 20) : ''
-    };
     if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')
       && typeof el.selectionStart === 'number' && el.selectionEnd > el.selectionStart) {
-      console.log('[语气胶囊] 拼音选区: input/textarea 分支', JSON.stringify(dbg));
       return { el, text: el.value.slice(el.selectionStart, el.selectionEnd), start: el.selectionStart, end: el.selectionEnd };
     }
+    const sel = window.getSelection();
     if (sel && sel.rangeCount > 0 && !sel.getRangeAt(0).collapsed) {
       const range = sel.getRangeAt(0);
       let root = range.commonAncestorContainer;
       if (root.nodeType === Node.TEXT_NODE) root = root.parentElement;
       const editable = root && (root.isContentEditable || (root.closest && root.closest('[contenteditable="true"],[contenteditable="plaintext-only"]')));
       if (editable) {
-        console.log('[语气胶囊] 拼音选区: contenteditable 分支', JSON.stringify(dbg));
         return { range: range.cloneRange(), el2: editable, text: sel.toString() };
       }
-      console.log('[语气胶囊] 拼音选区: 选中了但不在可编辑元素内', JSON.stringify(dbg),
-        'root=', root && root.tagName, 'rootCls=', root && (root.className || '').toString().slice(0, 80));
       return null;
     }
-    console.log('[语气胶囊] 拼音选区: 未捕获到选区', JSON.stringify(dbg));
     return null;
   }
 
@@ -946,11 +922,9 @@
     const info = pinyinPending;
     pinyinPicker.classList.remove('show');
     if (!info) {
-      console.log('[语气胶囊] 拼音插入: 无待处理选区');
       return;
     }
     const ok = replaceSelectionText(info, `(${p})`);
-    console.log('[语气胶囊] 拼音插入:', ok ? '已执行' : '执行失败', `(${p})`);
     if (ok) {
       showToast(`已插入 (${p})`, 2000);
     } else {
@@ -1014,10 +988,8 @@
         return;
       }
       if (candidates.length === 1) {
-        console.log('[语气胶囊] 拼音: 单读音直接插入', candidates[0]);
         doInsertPinyin(candidates[0]);
       } else {
-        console.log('[语气胶囊] 拼音: 多音字弹候选', candidates);
         showPinyinPicker(text, candidates);
       }
       return;
@@ -1415,7 +1387,6 @@
   batchBtn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    console.log('[语气胶囊] 批量标题触发(按钮直连)');
     batchConvertTitles();
   });
   chapterWrap.appendChild(batchBtn);
@@ -1432,7 +1403,6 @@
   submitBtn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    console.log('[语气胶囊] 提交工单触发(按钮直连)');
     batchSubmitTickets();
   });
   chapterWrap.appendChild(submitBtn);
@@ -1449,7 +1419,6 @@
   auditBtn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    console.log('[语气胶囊] 提交审听触发(按钮直连)');
     batchSubmitAudits();
   });
   chapterWrap.appendChild(auditBtn);
@@ -1466,7 +1435,6 @@
   pinyinBtn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    console.log('[语气胶囊] 拼音触发(按钮直连)');
     handlePinyinClick();
   });
   chapterWrap.appendChild(pinyinBtn);
@@ -1481,28 +1449,24 @@
     if (inner.closest('#tc-batch-btn')) {
       e.preventDefault();
       e.stopPropagation();
-      console.log('[语气胶囊] 批量标题触发(window捕获)');
       batchConvertTitles();
       return;
     }
     if (inner.closest('#tc-submit-btn')) {
       e.preventDefault();
       e.stopPropagation();
-      console.log('[语气胶囊] 提交工单触发(window捕获)');
       batchSubmitTickets();
       return;
     }
     if (inner.closest('#tc-audit-btn')) {
       e.preventDefault();
       e.stopPropagation();
-      console.log('[语气胶囊] 提交审听触发(window捕获)');
       batchSubmitAudits();
       return;
     }
     if (inner.closest('#tc-pinyin-btn')) {
       e.preventDefault();
       e.stopPropagation();
-      console.log('[语气胶囊] 拼音触发(window捕获)');
       handlePinyinClick();
     }
   }, true);
