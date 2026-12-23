@@ -849,10 +849,19 @@
   const PY_CJK = /[\u4e00-\u9fa5]/;
   // 平台轻声记作 5，pinyin-pro 记作 0（de0/le0），输出前统一转成 5
   const pyTone5 = (s) => String(s).replace(/0$/, '5');
+  // 生僻字补充词库：主词库未覆盖的扩展区汉字。注意值必须用符号声调格式（'lù'），
+  // 数字格式（'lu4'）会导致 toneType 转换失效；customPinyin 不能传第二参数（会抛异常）
+  const PINYIN_CUSTOM = {
+    '䘵': 'lù'
+  };
   let pinyinPending = null;
 
   function hasPinyinLib() {
     return typeof pinyinPro !== 'undefined' && pinyinPro && typeof pinyinPro.pinyin === 'function';
+  }
+
+  if (hasPinyinLib()) {
+    try { pinyinPro.customPinyin(PINYIN_CUSTOM); } catch (e) {}
   }
 
   // 获取当前编辑器里的选区：input/textarea 或 contenteditable
@@ -981,7 +990,17 @@
       try {
         candidates = pinyinPro.pinyin(text, { toneType: 'num', type: 'array', multiple: true }) || [];
       } catch (err) { candidates = []; }
-      candidates = [...new Set(candidates)].filter(Boolean).map(pyTone5);
+      // 过滤掉词库缺失时回退的原字符，只保留合法读音（字母+声调数字）
+      candidates = [...new Set(candidates)]
+        .filter((c) => /^[a-z]+[1-5]$/.test(c))
+        .map(pyTone5);
+      // 多音查询路径不读 customPinyin 补录词库，无结果时降级走普通转换（补录字在此生效）
+      if (!candidates.length) {
+        try {
+          const single = pinyinPro.pinyin(text, { toneType: 'num' });
+          if (/^[a-z]+[1-5]$/.test(single)) candidates = [pyTone5(single)];
+        } catch (err) { candidates = []; }
+      }
       if (!candidates.length) {
         showToast('未找到该字读音', 2500);
         hidePinyinPicker();
