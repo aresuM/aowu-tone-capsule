@@ -930,15 +930,15 @@
     pinyinPending = null;
   }
 
-  function doInsertPinyin(p) {
+  function doInsertPinyin(tag) {
     const info = pinyinPending;
     pinyinPicker.classList.remove('show');
     if (!info) {
       return;
     }
-    const ok = replaceSelectionText(info, `(${p})`);
+    const ok = replaceSelectionText(info, tag);
     if (ok) {
-      showToast(`已插入 (${p})`, 2000);
+      showToast(`已插入 ${tag}`, 2000);
     } else {
       showToast('插入失败：请重新选中文字后再试', 2500);
     }
@@ -957,7 +957,7 @@
       pill.textContent = c;
       pill.title = `插入 (${c})`;
       pill.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
-      pill.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); doInsertPinyin(c); });
+      pill.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); doInsertPinyin(`(${c})`); });
       pinyinPicker.appendChild(pill);
     });
     const cancel = document.createElement('div');
@@ -1010,18 +1010,22 @@
         return;
       }
       if (candidates.length === 1) {
-        doInsertPinyin(candidates[0]);
+        doInsertPinyin(`(${candidates[0]})`);
       } else {
         showPinyinPicker(text, candidates);
       }
       return;
     }
 
-    // 多字：整段转换（词组上下文自动消歧多音字）后作为一个标签插入
+    // 多字：整段转换（词组上下文自动消歧多音字），每个音节独立括号：(ji1)(ceng2)
+    // 非汉字音节（如选区里的英文/数字）不包括号，原样保留
     let p = '';
     try {
       const arr = pinyinPro.pinyin(text, { toneType: 'num', type: 'array' }) || [];
-      p = arr.map(pyTone5).join('');
+      p = arr.map((s) => {
+        const t = pyTone5(s);
+        return /^[a-züê]+[0-5]$/.test(t) ? `(${t})` : s;
+      }).join('');
     } catch (err) { p = ''; }
     if (!p) {
       showToast('拼音转换失败', 2500);
