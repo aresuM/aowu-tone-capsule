@@ -849,7 +849,7 @@
   const PY_CJK = /[\u4e00-\u9fa5]/;
   // 平台轻声记作 5，pinyin-pro 记作 0（de0/le0），输出前统一转成 5
   const pyTone5 = (s) => String(s).replace(/0$/, '5');
-  // 生僻字补充词库：主词库未覆盖的扩展区汉字。注意值必须用符号声调格式（'lù'），
+  // 生僻字补充词库：手工补录层（优先级最高）。注意值必须用符号声调格式（'lù'），
   // 数字格式（'lu4'）会导致 toneType 转换失效；customPinyin 不能传第二参数（会抛异常）
   const PINYIN_CUSTOM = {
     '䘵': 'lù'
@@ -860,8 +860,11 @@
     return typeof pinyinPro !== 'undefined' && pinyinPro && typeof pinyinPro.pinyin === 'function';
   }
 
+  // 合并注入：pinyin-ext-data.js 生成的扩展区补录词库（2.3万字）+ 手工补录层（后者优先）
   if (hasPinyinLib()) {
-    try { pinyinPro.customPinyin(PINYIN_CUSTOM); } catch (e) {}
+    try {
+      pinyinPro.customPinyin(Object.assign({}, window.PINYIN_EXT || {}, PINYIN_CUSTOM));
+    } catch (e) {}
   }
 
   // 获取当前编辑器里的选区：input/textarea 或 contenteditable
@@ -992,13 +995,13 @@
       } catch (err) { candidates = []; }
       // 过滤掉词库缺失时回退的原字符，只保留合法读音（字母+声调数字）
       candidates = [...new Set(candidates)]
-        .filter((c) => /^[a-z]+[1-5]$/.test(c))
+        .filter((c) => /^[a-züê]+[0-5]$/.test(c))
         .map(pyTone5);
       // 多音查询路径不读 customPinyin 补录词库，无结果时降级走普通转换（补录字在此生效）
       if (!candidates.length) {
         try {
           const single = pinyinPro.pinyin(text, { toneType: 'num' });
-          if (/^[a-z]+[1-5]$/.test(single)) candidates = [pyTone5(single)];
+          if (/^[a-züê]+[0-5]$/.test(single)) candidates = [pyTone5(single)];
         } catch (err) { candidates = []; }
       }
       if (!candidates.length) {
